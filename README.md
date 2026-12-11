@@ -1,0 +1,258 @@
+# Local Assistant
+
+A modular, offline-first personal AI assistant built in Python for **Intel Core Ultra** systems on **Windows**. It uses **Ollama** for local LLM inference (Q4 quantized models such as `qwen3.5:9b`), **faster-whisper** for local speech-to-text, **openpyxl** for Excel task logging, and a **PySide6 / QML** glass dashboard. A smaller Tkinter to-do widget is still available.
+
+---
+
+## Project Architecture
+
+```text
+local-assistant/
+├── Makefile                    # Setup, model downloads, Ollama CPU/GPU, health checks, workflows
+├── main.py                     # Unified CLI entry point
+├── .env                        # Local configuration (models, devices, paths). Not committed.
+├── requirements.txt
+│
+├── models/                     # Cached faster-whisper (and OpenVINO) weights. Reused, not re-downloaded.
+├── data/
+│   ├── notes/                  # Voice notes and Minutes of Meeting (MoM_*.md)
+│   ├── chats/                  # Saved general chats (<timestamp>.json), one file per conversation
+│   ├── jira_exports/           # Jira-ready CSV files
+│   ├── todos.json              # Task database
+│   └── todos.xlsx              # Excel copy, grouped by date
+│
+└── src/
+    ├── core/
+    │   ├── llm_client.py       # Ollama client (text, JSON, Think on/off, CPU/GPU)
+    │   ├── deadlines.py        # Reads deadlines from the text you wrote
+    │   └── audio_capture.py    # Microphone capture and Whisper speech-to-text
+    ├── workflows/
+    │   ├── general_query.py    # Multi-turn chat; saves and reopens conversations
+    │   ├── rephraser.py        # Sentence rephraser (professional, concise, jira, friendly)
+    │   ├── excel_to_jira.py    # Excel/CSV rows to Jira tickets
+    │   ├── todo_manager.py     # Tasks, file lock, JSON and Excel sync
+    │   ├── voice_notes.py      # Voice-to-Markdown notes and voice-to-todo
+    │   └── meeting_mom.py      # Live call capture and Minutes of Meeting
+    └── ui/
+        ├── qml_dashboard/      # Glass dashboard (make dashboard-new)
+        ├── dashboard.py        # Older Tkinter dashboard (make dashboard)
+        └── todo_widget.py      # Floating to-do widget (make widget)
+```
+
+---
+
+## Roadmap Status
+
+- [x] **Stage 1: Foundation** — virtualenv, model downloads, Ollama, health checks.
+- [x] **Stage 2: Text workflows** — rephrasing and Excel/CSV-to-Jira.
+- [x] **Stage 3: To-Do manager** — tasks with deadlines taken from the written text, Excel sync, floating widget.
+- [x] **Stage 4: Speech-to-text** — offline Whisper, voice notes, voice tasks.
+- [x] **Stage 5: Live Meeting Minutes** — chunked call transcription and a structured MoM. WASAPI / Teams dual-audio routing is still being tuned.
+- [x] **Stage 6: Glass dashboard and chat** — PySide6 dashboard, model and device switches, general chat with saved history.
+
+---
+
+## Prerequisites (Windows)
+
+1. **Python 3.11+** on `PATH`.
+2. **Ollama for Windows** (`winget install Ollama.Ollama`).
+3. **GnuWin32 Make** (`winget install GnuWin32.Make`), with `C:\Program Files (x86)\GnuWin32\bin` on your User `PATH`.
+
+---
+
+## Setup & Verification
+
+1. **Create the virtual environment and install dependencies:**
+   ```powershell
+   make setup
+   ```
+
+2. **Download models.** `make download` pulls whatever `LLM_MODEL` and `WHISPER_MODEL` are set to in `.env`. To pull every dashboard model:
+   ```powershell
+   make download-llm       # qwen2.5:3b, qwen3:4b, qwen3:8b, qwen3.5:9b (Ollama Q4 tags)
+   make download-whisper   # small, medium, large-v3-turbo into ./models
+   make download-whisper-ov  # OpenVINO weights for Intel NPU / GPU
+   ```
+   Switching Whisper model or device in the dashboard reuses weights already in `./models`.
+
+3. **Start Ollama.** On this Intel iGPU, CPU is often faster than Vulkan. Use GPU only if `make ps` shows the model on GPU and it feels quicker.
+   ```powershell
+   make serve        # CPU, or whatever Ollama is already using
+   make serve-gpu    # Intel iGPU: sets OLLAMA_VULKAN=1 and OLLAMA_IGPU_ENABLE=1, then restarts Ollama
+   make serve-cpu    # clears those two variables and restarts on CPU
+   make ps           # shows the loaded model and PROCESSOR (CPU or GPU)
+   ```
+   The dashboard **LLM CPU / GPU** button picks the device per request (`LLM_DEVICE`). `serve-gpu` is still required before the GPU path can use the iGPU.
+
+4. **Health check:**
+   ```powershell
+   make check
+   ```
+
+---
+
+## Glass dashboard
+
+```powershell
+make dashboard-new          # normal launch (no console window)
+make dashboard-new-debug    # same app, with a console for errors
+```
+
+`make dashboard` / `make dashboard-debug` launch the older Tkinter dashboard.
+
+The glass dashboard has one settings row: LLM model, Think, LLM CPU/GPU, Whisper model, Whisper device (CPU, NPU, GPU). Cards:
+
+- **To-Do.** Add by typing or voice. A date written in the task (for example `by Friday` or `11-12-2026`) becomes the deadline. Completed tasks can be hidden. The list filters by day or shows all dates.
+- **Rephraser.** Tones: `professional` (default), `concise`, `jira`, `friendly`. Each tone has its own instruction. Jira is impersonal and terse.
+- **Excel to Jira.** Pick an `.xlsx`, `.xls`, or `.csv`. Empty rows are skipped. One bad row does not drop the tickets that already succeeded. Output goes to `./data/jira_exports/`.
+- **Voice note.** Records, writes a Markdown note under `./data/notes/`, and can push action items to To-Do.
+- **Live meeting.** Optional file name (blank keeps the usual `MoM_<stamp>_<title>.md` name). **Add to To-Do** controls whether action items are added; the Markdown file is unchanged either way. Press Stop and wait: transcription catches up before the MoM is written. Long transcripts are summarised in passes so they fit the context window.
+- **General chat.** See below.
+
+Only one dashboard instance runs. A second launch focuses the window that is already open. `DASHBOARD_START=bubble` (or `--bubble`) starts it collapsed to the taskbar bubble.
+
+---
+
+## General chat
+
+Ask a question in the dashboard, or from the terminal:
+
+```powershell
+make ask Q="What is a WASAPI loopback device?"
+make ask Q="Summarise this" FILE=notes.md
+make chat          # interactive; type "clear" to reset memory, "exit" to quit
+```
+
+- Each answer is appended to `data/chats/<timestamp>.json` (title, model, time, and the full conversation, including any attached file or clipboard text).
+- The model sees the system prompt plus the **last 12 messages**. The saved file keeps the whole conversation.
+- **New Chat** starts a blank conversation. The previous one stays in History.
+- **History** lists saved chats. Open one to read it and continue it. The bin icon deletes that file.
+- Attach File and Clipboard add reference text to the **next** question only, then clear.
+
+---
+
+## Which model runs which job
+
+Big models are slow on this CPU, so short jobs use a smaller one. Only language models are routed; the speech (Whisper) models are separate and unchanged.
+
+| Job | Model |
+| :--- | :--- |
+| Rephraser, To-Do splitting, Excel to Jira, Voice note structuring | **Fast model**: `LLM_MODEL_FAST`, default `qwen3:4b` |
+| General chat, Live meeting minutes | **Main model**: `LLM_MODEL` (the dashboard LLM dropdown) |
+
+- The fast model is used only when the main model is 7B or larger. If you pick a small main model such as `qwen2.5:3b`, everything uses it.
+- If the fast model is not installed, the main model is used and a hint is written to the log. Install it with `ollama pull qwen3:4b` (`make download-llm` pulls it too).
+- The dashboard log line after each job shows the model that job really used.
+- Ollama keeps both models in memory when they fit (about 6 GB + 3 GB). Switching between a chat and a rephrase can reload a model if memory is tight.
+- Change a single job in `.env`, for example `LLM_MODEL_JIRA=qwen3:8b`, or turn routing off with `LLM_MODEL_FAST=main`.
+
+---
+
+## Benchmark the LLM
+
+Compare Ollama settings with numbers (tokens per second and model memory) instead of by feel:
+
+```powershell
+make bench-llm LABEL=baseline
+make bench-llm BENCH_DEVICE=both LABEL=cpu-vs-gpu                       # CPU run, then GPU run
+make bench-llm BENCH_DEVICE=cpu THREADS=default,4,8,12 RUNS=3           # thread counts only matter on CPU
+make bench-llm FILE=README.md LABEL=with-readme                         # long prompt, like attaching a file in chat
+```
+
+- Variables: `LABEL` (a name for this run), `BENCH_DEVICE` (`cpu`, `gpu` or `both`; default is `LLM_DEVICE`), `THREADS` (comma list of `num_thread` values, `default` lets Ollama choose), `RUNS` (default 3), `FILE` (text file used as context), `BENCH_MODEL`, `BENCH_NO_RESTART=1`, `BENCH_KEEP_MODE=1`.
+- **Device is handled for you.** The script unloads the model, loads it again for the requested device and checks `ollama ps`-style placement. If the model is on the wrong device it restarts Ollama in the right mode (Vulkan iGPU on for GPU, off for CPU), then restores the mode `make serve-gpu` / `make serve-cpu` last set. `BENCH_NO_RESTART=1` forbids restarts; `BENCH_KEEP_MODE=1` leaves Ollama in the benchmark's mode.
+- Rows whose real placement does not match the requested device are marked `!` and not saved.
+- Each setting gets a warm-up run that is not counted. The table shows the median prompt speed, generation speed and model memory.
+- Results are appended to `data/benchmarks/llm_bench.csv`. `OLLAMA_FLASH_ATTENTION` and `OLLAMA_KV_CACHE_TYPE` are read when the Ollama server starts: set them in your shell before the benchmark and a restart by the script inherits them. Tag the run with a matching `LABEL`.
+
+---
+
+## Other workflows
+
+### To-Do widget and CLI
+
+```powershell
+make widget
+make todo TEXT="High priority update Grafana dashboard by Friday"
+make todos
+```
+
+The widget is the small always-on-top window: type or dictate a task, browse by date, collapse the window, hide completed tasks. Adding or ticking a task updates `todos.json` and `todos.xlsx`.
+
+### Rephrase
+
+```powershell
+make rephrase TEXT="checked ci logs found broken build target fixed it locally" TONE=jira
+make rephrase TONE=professional
+```
+
+With no `TEXT`, it reads the clipboard and copies the result back. Tones: `professional`, `concise`, `jira`, `friendly`.
+
+### Excel / CSV to Jira
+
+```powershell
+make jira FILE=sample_tasks.csv
+```
+
+### Voice notes
+
+```powershell
+make voice-note     # Markdown note in ./data/notes/, action items go to To-Do
+make voice-todo     # dictated tasks go straight to the tracker
+```
+
+### Live meeting (CLI)
+
+```powershell
+make devices
+make meeting TITLE="Sprint Sync"
+```
+
+`make meeting` always syncs action items to To-Do. In the dashboard, the **Add to To-Do** checkbox decides that per meeting. Files land in `./data/notes/`.
+
+### Unified CLI
+
+```powershell
+.\.venv\Scripts\python.exe main.py rephrase "draft update message" --tone concise
+.\.venv\Scripts\python.exe main.py jira tasks.xlsx
+.\.venv\Scripts\python.exe main.py todo "Review PR before EOD"
+.\.venv\Scripts\python.exe main.py voice note
+.\.venv\Scripts\python.exe main.py meeting --title "Design Review"
+.\.venv\Scripts\python.exe main.py widget
+```
+
+---
+
+## Configuration (`.env`)
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama server |
+| `LLM_MODEL` | `qwen3:4b` | Main model tag (chat, meeting minutes). Use a colon, for example `qwen3.5:9b` |
+| `LLM_MODEL_FAST` | *(auto)* | Smaller model for short jobs (see below). Empty = `qwen3:4b` when the main model is 7B or larger. `main` turns it off |
+| `LLM_MODEL_<TASK>` | *(none)* | Per-task override: `LLM_MODEL_REPHRASE`, `_TODO`, `_JIRA`, `_VOICE_NOTE`, `_CHAT`, `_MEETING`. `main` = use the main model |
+| `LLM_CONTEXT_WINDOW` | `4096` | Context size (`num_ctx`) |
+| `LLM_THINK` | `false` | Qwen thinking mode. The dashboard Think switch writes this |
+| `LLM_DEVICE` | `CPU` | `CPU` or `GPU`. The dashboard LLM button writes this |
+| `WHISPER_MODEL` | `small` | `small`, `medium`, or `large-v3-turbo` |
+| `WHISPER_DEVICE` | `CPU` | `CPU`, `NPU`, or `GPU` |
+| `WHISPER_COMPUTE_TYPE` | `int8` | Quantization for the CPU Whisper path |
+| `DASHBOARD_THEME` | `dark` | `dark` or `light` |
+| `DASHBOARD_GLASS` | `blur` | `blur`, `acrylic`, `clear`, or `off` |
+| `DASHBOARD_START` | *(empty)* | `bubble` starts the dashboard collapsed |
+| `DATA_DIR` | `./data` | Root for notes, chats, and exports |
+| `TODOS_FILE` | `./data/todos.json` | Task database |
+| `TODOS_EXCEL_FILE` | `./data/todos.xlsx` | Excel copy |
+| `NOTES_DIR` | `./data/notes` | Voice notes and MoM files |
+| `JIRA_EXPORT_DIR` | `./data/jira_exports` | Jira CSV output |
+
+`make serve-gpu` also sets the user environment variables `OLLAMA_VULKAN=1` and `OLLAMA_IGPU_ENABLE=1`. `make serve-cpu` removes them. Those two are not `.env` keys.
+
+---
+
+## Stopping
+
+```powershell
+make stop-dashboard   # dashboard windows only
+make stop             # Ollama and any Local Assistant UI
+```

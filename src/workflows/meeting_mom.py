@@ -1,0 +1,427 @@
+import argparse
+import os
+import queue
+import re
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import pyaudiowpatch as pyaudio
+from dotenv import load_dotenv
+
+from src.core.audio_capture import LocalVoiceTranscriber
+from src.core.llm_client import LocalLLMClient
+from src.workflows.todo_manager import add_tasks_from_prompt
+
+
+load_dotenv()
+
+# Room reserved for the structured MoM answer, and the longest wait for transcription to catch up after Stop.
+MOM_MAX_TOKENS = 1536
+MAX_FLUSH_WAIT_S = 900
+
+MOM_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "meeting_title": {
+            "type": "string",
+            "description": "Concise title summarizing the meeting topic.",
+        },
+        "executive_summary": {
+            "type": "string",
+            "description": "2-4 sentence summary of the overall discussion and outcome.",
+        },
+        "key_decisions": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Concrete decisions agreed upon during the call.",
+        },
+        "discussion_points": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Main topics, blockers, or technical updates discussed.",
+        },
+        "action_items": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Actionable follow-ups with owner and deadline if mentioned.",
+        },
+    },
+    "required": [
+        "meeting_title",
+        "executive_summary",
+        "key_decisions",
+        "discussion_points",
+        "action_items",
+    ],
+}
+
+
+def list_audio_devices() -> None:
+    print("\n=== Available Windows Audio Devices (WASAPI) ===")
+    with pyaudio.PyAudio() as p:
+        wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+        default_speakers = p.get_device_info_by_index(wasapi_info["defaultOutputDevice"])
+        default_mic = p.get_device_info_by_index(wasapi_info["defaultInputDevice"])
+
+        print(f"  [AUTO LOOPBACK] {default_speakers['name']} (Captures Teams/System Audio)")
+        print(f"  [AUTO MIC]      {default_mic['name']} (Captures Your Voice)\n")
+
+        for i in range(p.get_device_count()):
+            dev = p.get_device_info_by_index(i)
+            if dev["hostApi"] == wasapi_info["index"] and dev["maxInputChannels"] > 0:
+                tag = " [LOOPBACK]" if dev.get("isLoopbackDevice") else " [MIC]"
+                print(f"  [{i}]{tag} {dev['name']} ({int(dev['defaultSampleRate'])} Hz)")
+    print()
+
+
+def _slugify(text: str) -> str:
+    clean = re.sub(r"[^a-zA-Z0-9\s-]", "", text).strip().lower()
+    return re.sub(r"[\s-]+", "_", clean)[:45] or "meeting_mom"
+
+
+def _chunk_text(text: str, max_chars: int = 9000) -> List[str]:
+    """Split long meeting transcripts into safe chunks that fit within LLM_CONTEXT_WINDOW."""
+    words = text.split()
+    chunks: List[str] = []
+    current: List[str] = []
+    length = 0
+    for w in words:
+        if length + len(w) + 1 > max_chars and current:
+            chunks.append(" ".join(current))
+            current = [w]
+            length = len(w)
+        else:
+            current.append(w)
+            length += len(w) + 1
+    if current:
+        chunks.append(" ".join(current))
+    return chunks
+
+
+def _chunk_budget(client: LocalLLMClient) -> int:
+    """Characters of transcript that fit in one request next to the system prompt, schema and the answer."""
+    return max(2000, int((client.num_ctx - 600 - MOM_MAX_TOKENS) * 2.2))
+
+
+def _condense(client: LocalLLMClient, text: str, max_chars: int) -> str:
+    """Summarise a long transcript until it fits one request (repeated passes for very long meetings)."""
+    for round_no in range(1, 5):
+        blocks = _chunk_text(text, max_chars=max_chars)
+        if len(blocks) <= 1:
+            return blocks[0] if blocks else text
+        print(f"[LLM] Long transcript: condensing {len(blocks)} parts (pass {round_no})...")
+        parts: List[str] = []
+        for idx, block in enumerate(blocks, start=1):
+            print(f"  Summarizing part {idx}/{len(blocks)}...")
+            parts.append(
+                client.generate_text(
+                    prompt=f"Summarize key points, decisions, and action items from this meeting segment:\n\n{block}",
+                    system_prompt="Be concise and preserve all names, technical details, decisions, and deadlines.",
+                    max_tokens=700,
+                )
+            )
+        text = "\n\n".join(parts)
+    print("[WARN] The transcript is still very long after condensing; the earliest part may be trimmed.")
+    return text[-max_chars:]
+
+
+def _sync_action_items(actions: List[str]) -> None:
+    print("[To-Do] Adding meeting action items to your To-Do list...")
+    try:
+        add_tasks_from_prompt("\n".join(actions))
+    except Exception as exc:
+        print(f"[WARN] MoM saved, but the To-Do sync failed: {exc}")
+
+
+def _build_mom(
+    client: LocalLLMClient,
+    full_transcript: str,
+    title_hint: str,
+    notes_dir: Path,
+    stamp: str,
+    now: datetime,
+    sync_todos: bool,
+) -> Path:
+    """Turn a transcript into the structured MoM markdown file (shared by live capture and --from-transcript)."""
+    print("\n[LLM] Generating structured Minutes of Meeting (MoM)...")
+    analysis_input = _condense(client, full_transcript, _chunk_budget(client))
+
+    hint_text = f"Meeting Topic Hint: {title_hint}\n\n" if title_hint else ""
+    mom_data = client.generate_json(
+        prompt=f"{hint_text}Generate structured Minutes of Meeting from this transcript:\n\n{analysis_input}",
+        schema=MOM_SCHEMA,
+        system_prompt=(
+            "You are an executive technical scribe. Extract clear meeting minutes with "
+            "concrete decisions, discussion points, and actionable tasks."
+        ),
+        max_tokens=MOM_MAX_TOKENS,
+    )
+
+    final_title = title_hint.strip() or str(mom_data.get("meeting_title") or "Meeting")
+    slug = _slugify(final_title)
+    mom_path = notes_dir / f"MoM_{stamp}_{slug}.md"
+
+    decisions_md = "\n".join(f"- {d}" for d in mom_data.get("key_decisions", [])) or "- None recorded"
+    points_md = "\n".join(f"- {p}" for p in mom_data.get("discussion_points", [])) or "- None recorded"
+    actions = mom_data.get("action_items", [])
+    actions_md = "\n".join(f"- [ ] {a}" for a in actions) if actions else "- None recorded"
+
+    md_output = (
+        f"# Minutes of Meeting: {final_title}\n\n"
+        f"**Date & Time:** {now.strftime('%d-%m-%Y %H:%M')}\n\n"
+        f"## Executive Summary\n{mom_data.get('executive_summary', '')}\n\n"
+        f"## Key Decisions\n{decisions_md}\n\n"
+        f"## Discussion Points\n{points_md}\n\n"
+        f"## Action Items\n{actions_md}\n\n"
+        f"---\n"
+        f"## Full Timestamped Transcript\n```text\n{full_transcript}\n```\n"
+    )
+    mom_path.write_text(md_output, encoding="utf-8")
+
+    if sync_todos and actions:
+        _sync_action_items(actions)
+    return mom_path
+
+
+class LiveMeetingRecorder:
+    def __init__(
+        self,
+        device_index: Optional[int] = None,
+        mic_index: Optional[int] = None,
+        chunk_seconds: int = 25,
+    ) -> None:
+        self.device_index = device_index
+        self.mic_index = mic_index
+        self.chunk_seconds = chunk_seconds
+        self.transcriber = LocalVoiceTranscriber()
+
+        # Items: (audio, sample_rate, speaker_tag, time the chunk was captured)
+        self._audio_queue: queue.Queue[Optional[Tuple[np.ndarray, int, str, datetime]]] = queue.Queue()
+        self._transcript_lines: List[str] = []
+        self._stop_event = threading.Event()
+
+    def _capture_wasapi_device(self, p: pyaudio.PyAudio, dev_index: int, speaker_tag: str) -> None:
+        """Capture either a WASAPI loopback speaker device or a WASAPI microphone using paInt16."""
+        try:
+            dev_info = p.get_device_info_by_index(dev_index)
+            native_sr = int(dev_info["defaultSampleRate"])
+            channels = max(1, int(dev_info["maxInputChannels"]))
+            samples_per_chunk = native_sr * self.chunk_seconds
+
+            buffer: List[np.ndarray] = []
+            collected = 0
+
+            def _callback(in_data: bytes, frame_count: int, time_info: dict, status: int) -> tuple:
+                nonlocal buffer, collected
+                if self._stop_event.is_set():
+                    return (None, pyaudio.paComplete)
+                pcm = np.frombuffer(in_data, dtype=np.int16).astype(np.float32) / 32768.0
+                mono = pcm.reshape(-1, channels).mean(axis=1) if channels > 1 else pcm
+                buffer.append(mono.copy())
+                collected += len(mono)
+                if collected >= samples_per_chunk:
+                    self._audio_queue.put((np.concatenate(buffer), native_sr, speaker_tag, datetime.now()))
+                    buffer = []
+                    collected = 0
+                return (None, pyaudio.paContinue)
+
+            print(f"[Audio] Capturing {speaker_tag}: '{dev_info['name']}' @ {native_sr} Hz ({channels}ch)")
+            stream = p.open(
+                format=pyaudio.paInt16,
+                channels=channels,
+                rate=native_sr,
+                input=True,
+                input_device_index=dev_index,
+                frames_per_buffer=1024,
+                stream_callback=_callback,
+            )
+            stream.start_stream()
+            while not self._stop_event.is_set() and stream.is_active():
+                time.sleep(0.2)
+            stream.stop_stream()
+            stream.close()
+
+            if buffer:
+                self._audio_queue.put((np.concatenate(buffer), native_sr, speaker_tag, datetime.now()))
+        except Exception as exc:
+            print(f"[WARN] Audio capture error on '{speaker_tag}': {exc}", file=sys.stderr)
+
+    def _transcribe_worker(self, live_log_path: Path) -> None:
+        while True:
+            item = self._audio_queue.get()
+            if item is None:
+                break
+            chunk, orig_sr, speaker_tag, captured_at = item
+            try:
+                text = self.transcriber.transcribe_audio(chunk, orig_sr=orig_sr)
+            except Exception as exc:
+                # One bad chunk must not stop the worker, or the rest of the meeting is never transcribed.
+                print(f"[WARN] Could not transcribe a {speaker_tag} chunk: {exc}", file=sys.stderr)
+                continue
+            if text:
+                line = f"[{captured_at.strftime('%H:%M:%S')}] [{speaker_tag}] {text}"
+                self._transcript_lines.append(line)
+                print(f"  {line}")
+                with live_log_path.open("a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+
+    def run_session(self, title_hint: str = "", sync_todos: bool = False) -> Path:
+        client = LocalLLMClient(task="meeting")
+        if not client.is_alive():
+            raise RuntimeError(f"Ollama server is not reachable at {client.base_url}. Run 'make serve' first.")
+
+        # Pre-load Whisper (CPU or OpenVINO NPU/GPU) before starting live streams
+        self.transcriber._get_backend()
+
+        notes_dir = Path(os.getenv("NOTES_DIR", "./data/notes"))
+        notes_dir.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        session_stamp = now.strftime("%Y%m%d_%H%M%S")
+        live_log_path = notes_dir / f"live_transcript_{session_stamp}.txt"
+        live_log_path.write_text(f"Live Transcript Started: {now.strftime('%d-%m-%Y %H:%M')}\n\n", encoding="utf-8")
+
+        worker_thread = threading.Thread(target=self._transcribe_worker, args=(live_log_path,), daemon=True)
+        worker_thread.start()
+
+        with pyaudio.PyAudio() as p:
+            wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
+            mme_info = p.get_host_api_info_by_type(pyaudio.paMME)
+
+            loopback_idx = self.device_index
+            if loopback_idx is None:
+                default_out = p.get_device_info_by_index(wasapi_info["defaultOutputDevice"])
+                for loopback in p.get_loopback_device_info_generator():
+                    if default_out["name"] in loopback["name"]:
+                        loopback_idx = loopback["index"]
+                        break
+
+            # Use MME default mic (avoids Intel SST WASAPI exclusive lock during Teams calls)
+            mic_idx = self.mic_index if self.mic_index is not None else mme_info["defaultInputDevice"]
+
+            stream_threads: List[threading.Thread] = []
+            if loopback_idx is not None:
+                t_team = threading.Thread(
+                    target=self._capture_wasapi_device,
+                    args=(p, loopback_idx, "Team/Call"),
+                    daemon=True,
+                )
+                stream_threads.append(t_team)
+                t_team.start()
+
+            if mic_idx is not None and mic_idx != loopback_idx:
+                t_mic = threading.Thread(
+                    target=self._capture_wasapi_device,
+                    args=(p, mic_idx, "You"),
+                    daemon=True,
+                )
+                stream_threads.append(t_mic)
+                t_mic.start()
+
+            stop_requested = threading.Event()
+
+            def _wait_for_stop() -> None:
+                try:
+                    sys.stdin.readline()
+                except Exception:
+                    pass
+                stop_requested.set()
+
+            threading.Thread(target=_wait_for_stop, daemon=True).start()
+
+            print("\n========================================================")
+            print(f"  LIVE MEETING CAPTURE STARTED (Transcribing every {self.chunk_seconds}s)")
+            print("  Press [ENTER] or click Stop in Dashboard to generate MoM...")
+            print("========================================================\n")
+
+            try:
+                while not stop_requested.is_set():
+                    time.sleep(0.2)
+            except KeyboardInterrupt:
+                pass
+
+            print("\n[Meeting] Ending capture and flushing final audio chunk...")
+            self._stop_event.set()
+            for t in stream_threads:
+                t.join(timeout=3)
+
+        # Let transcription catch up with everything captured (a slow Whisper model can lag behind).
+        self._audio_queue.put(None)
+        waited = 0
+        while worker_thread.is_alive() and waited < MAX_FLUSH_WAIT_S:
+            worker_thread.join(timeout=5)
+            waited += 5
+            if worker_thread.is_alive():
+                print(f"[Meeting] Still transcribing the last audio ({self._audio_queue.qsize()} chunk(s) left)...")
+
+        full_transcript = "\n".join(self._transcript_lines).strip()
+        if not full_transcript:
+            raise ValueError("No speech was captured during the session.")
+
+        mom_path = _build_mom(client, full_transcript, title_hint, notes_dir, session_stamp, now, sync_todos)
+
+        # Clean up temporary raw live log once merged into the MoM file
+        live_log_path.unlink(missing_ok=True)
+        return mom_path
+
+
+def generate_mom_from_transcript(
+    full_transcript: str,
+    title_hint: str = "",
+    sync_todos: bool = False,
+    session_stamp: Optional[str] = None,
+) -> Path:
+    client = LocalLLMClient(task="meeting")
+    if not client.is_alive():
+        raise RuntimeError(f"Ollama server is not reachable at {client.base_url}. Run 'make serve' first.")
+
+    notes_dir = Path(os.getenv("NOTES_DIR", "./data/notes"))
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    now = datetime.now()
+    stamp = session_stamp or now.strftime("%Y%m%d_%H%M%S")
+    return _build_mom(client, full_transcript, title_hint, notes_dir, stamp, now, sync_todos)
+
+
+def cli_main() -> None:
+    parser = argparse.ArgumentParser(description="Live Meeting Minutes (MoM) generator.")
+    parser.add_argument("--list-devices", action="store_true", help="List available audio input devices")
+    parser.add_argument("--device", type=int, default=None, help="Primary audio input device index (e.g. WASAPI Loopback)")
+    parser.add_argument("--mic", type=int, default=None, help="Optional secondary microphone device index")
+    parser.add_argument("--title", type=str, default="", help="Optional meeting title")
+    parser.add_argument("--sync-todos", action="store_true", help="Push action items to To-Do widget & Excel")
+    parser.add_argument("--from-transcript", type=str, default="", help="Generate MoM from an existing transcript .txt file")
+    args = parser.parse_args()
+
+    if args.list_devices:
+        list_audio_devices()
+        return
+
+    if args.from_transcript:
+        txt_path = Path(args.from_transcript)
+        if not txt_path.exists():
+            print(f"[ERROR] Transcript file not found: {txt_path}", file=sys.stderr)
+            sys.exit(1)
+        raw_txt = txt_path.read_text(encoding="utf-8")
+        try:
+            out_path = generate_mom_from_transcript(raw_txt, title_hint=args.title, sync_todos=args.sync_todos)
+        except Exception as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(f"\n[SUCCESS] Meeting Minutes saved to: {out_path}")
+        return
+
+    try:
+        recorder = LiveMeetingRecorder(device_index=args.device, mic_index=args.mic)
+        out_path = recorder.run_session(title_hint=args.title, sync_todos=args.sync_todos)
+        print(f"\n[SUCCESS] Meeting Minutes saved to: {out_path}")
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    cli_main()
