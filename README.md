@@ -1,8 +1,11 @@
 # Local Assistant
 
-A modular, offline-first personal AI assistant built in Python for **Intel Core Ultra** systems on **Windows**. It uses **Ollama** for local LLM inference (Q4 quantized models such as `qwen3.5:9b`), **faster-whisper** for local speech-to-text, **openpyxl** for Excel task logging, and a **PySide6 / QML** glass dashboard. A smaller Tkinter to-do widget is still available.
+A modular, offline-first personal AI assistant built in Python for **Intel Core Ultra** systems on **Windows**. It uses **Ollama** for local LLM inference (Q4 quantized models such as `qwen3.5:9b`), **faster-whisper** for local speech-to-text, **openpyxl** for Excel task logging, and a **PySide6 / QML** glass dashboard. 
+<!-- A smaller Tkinter to-do widget is still available. -->
 
 ---
+
+![Local Assistant glass dashboard](assests/dashboard-new.png)
 
 ## Project Architecture
 
