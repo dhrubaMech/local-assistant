@@ -21,6 +21,8 @@ dash_error.log
 *.tmp
 *.lock
 *.corrupt-*.json
+*.png
+*.svg
 
 # Editor and OS files
 .vscode/

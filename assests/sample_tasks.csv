@@ -1,0 +1,3 @@
+﻿Task,Notes,Module
+Add healthcheck endpoint,Need /health route returning 200 OK and model status,Inference Server
+Fix memory leak in batch loop,Clear tensor cache after each batch run on GPU,Runtime
