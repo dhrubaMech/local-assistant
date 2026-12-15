@@ -26,7 +26,7 @@ else
     SYS_PYTHON := python3
 endif
 
-.PHONY: help setup download download-llm download-whisper download-whisper-ov download-all serve serve-gpu serve-cpu ps stop check dashboard dashboard-debug dashboard-new dashboard-new-debug stop-dashboard widget todo todos rephrase jira voice-note voice-todo devices meeting ask chat bench-llm clean
+.PHONY: help setup download download-llm download-whisper download-whisper-ov download-all serve serve-gpu serve-cpu ps stop check dashboard dashboard-debug dashboard-new dashboard-new-debug stop-dashboard widget todo todos rephrase jira voice-note voice-todo devices meeting mom-from ask chat bench-llm clean
 
 
 help:
@@ -52,6 +52,7 @@ help:
 	@echo   make voice-todo       - Dictate tasks directly into To-Do tracker
 	@echo   make devices          - List Windows audio input and loopback devices
 	@echo   make meeting          - Start live call capture and generate Minutes of Meeting (MoM)
+	@echo   make mom-from         - Rebuild MoM from FILE=live_transcript.txt (TITLE="..." TODO=1, or LECTURE=1 for study notes)
 	@echo   make bench-llm        - Benchmark the LLM speed/memory (BENCH_DEVICE=cpu/gpu/both LABEL=name THREADS=default,4,8 RUNS=3 FILE=...)
 	@echo   make clean            - Remove virtual environment
 
@@ -185,6 +186,11 @@ devices:
 
 meeting:
 	@$(PYTHON) -m src.workflows.meeting_mom --sync-todos $(if $(DEVICE),--device $(DEVICE),) $(if $(MIC),--mic $(MIC),) $(if $(TITLE),--title "$(TITLE)",)
+
+# Rebuild minutes from a saved live_transcript_*.txt (no re-recording).
+#   make mom-from FILE=data/notes/15-12-2026/live_transcript_....txt TITLE="Sprint Sync" TODO=1
+mom-from:
+	@$(PYTHON) -m src.workflows.meeting_mom --from-transcript "$(FILE)" $(if $(TITLE),--title "$(TITLE)",) $(if $(filter 1 true yes on,$(TODO)),--sync-todos,) $(if $(filter 1 true yes on,$(or $(LECTURE),$(Lecture))),--lecture,)
 
 # --- Stage 6: General Query CLI ---
 

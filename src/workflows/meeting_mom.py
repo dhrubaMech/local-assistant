@@ -24,6 +24,13 @@ load_dotenv()
 MOM_MAX_TOKENS = 1536
 MAX_FLUSH_WAIT_S = 900
 
+
+def _day_dir(now: datetime) -> Path:
+    """Each day's MoM, lecture notes and live transcripts go in NOTES_DIR/DD-MM-YYYY/."""
+    path = Path(os.getenv("NOTES_DIR", "./data/notes")) / now.strftime("%d-%m-%Y")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
 MOM_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -59,6 +66,87 @@ MOM_SCHEMA: Dict[str, Any] = {
         "action_items",
     ],
 }
+
+
+# --- Lecture notes: their own prompts and structure (study notes, not meeting minutes) ---
+LECTURE_CHUNK_TOKENS = 900   # room for the notes of one transcript part
+LECTURE_FINAL_TOKENS = 900   # overview, takeaways, review questions
+
+LECTURE_CHUNK_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "sections": {
+            "type": "array",
+            "description": "Topics in the order they were taught.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "heading": {"type": "string", "description": "Short descriptive heading for the topic."},
+                    "points": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Self-contained study notes: facts, steps, reasons, numbers, names.",
+                    },
+                },
+                "required": ["heading", "points"],
+            },
+        },
+        "key_concepts": {
+            "type": "array",
+            "description": "Terms the lecturer defined or explained.",
+            "items": {
+                "type": "object",
+                "properties": {"term": {"type": "string"}, "explanation": {"type": "string"}},
+                "required": ["term", "explanation"],
+            },
+        },
+        "examples": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Commands, code, formulas and worked examples mentioned, written out exactly.",
+        },
+    },
+    "required": ["sections", "key_concepts", "examples"],
+}
+
+LECTURE_CHUNK_SYSTEM = (
+    "You are a diligent student writing study notes from an auto-generated speech-to-text transcript of one part "
+    "of a lecture.\n"
+    "- Capture every important fact, definition, step, number, name, command, formula and example the lecturer states. "
+    "Do not summarise detail away.\n"
+    "- Write each point as a complete, self-contained sentence or short phrase that you could revise from.\n"
+    "- Group points under short descriptive headings, in the order they were taught.\n"
+    "- Put definitions in key_concepts, and commands, code, formulas or worked examples in examples.\n"
+    "- Ignore small talk, jokes, repeated words and filler.\n"
+    "- The transcript may mis-hear technical terms: correct a term only when the context makes the right one clear.\n"
+    "- Never add facts that were not said."
+)
+
+LECTURE_FINAL_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "lecture_title": {"type": "string", "description": "Concise title for the whole lecture."},
+        "overview": {"type": "string", "description": "3-5 sentences: what the lecture teaches and why it matters."},
+        "key_takeaways": {"type": "array", "items": {"type": "string"}, "description": "The 5-8 most important points."},
+        "review_questions": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "6-10 questions that test understanding: some recall, some why/how.",
+        },
+        "further_study": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Topics, books or resources mentioned, or that clearly follow from the material.",
+        },
+    },
+    "required": ["lecture_title", "overview", "key_takeaways", "review_questions", "further_study"],
+}
+
+LECTURE_FINAL_SYSTEM = (
+    "You are a teaching assistant. From the outline of a lecture's notes, write the lecture title, a short overview, "
+    "the key takeaways, review questions that test understanding, and further-study pointers. "
+    "Use only what the outline supports."
+)
 
 
 def list_audio_devices() -> None:
@@ -164,7 +252,7 @@ def _build_mom(
 
     final_title = title_hint.strip() or str(mom_data.get("meeting_title") or "Meeting")
     slug = _slugify(final_title)
-    mom_path = notes_dir / f"MoM_{stamp}_{slug}.md"
+    mom_path = notes_dir / f"MoM_{slug}_{stamp}.md"
 
     decisions_md = "\n".join(f"- {d}" for d in mom_data.get("key_decisions", [])) or "- None recorded"
     points_md = "\n".join(f"- {p}" for p in mom_data.get("discussion_points", [])) or "- None recorded"
@@ -188,13 +276,125 @@ def _build_mom(
     return mom_path
 
 
+_TRANSCRIPT_PREFIX = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]\s*\[[^\]]*\]\s*", re.M)
+
+
+def _chunk_notes(client: LocalLLMClient, chunk: str, label: str, topic: str, depth: int = 0) -> List[Dict[str, Any]]:
+    """Study notes for one transcript part; if the answer is cut off, retry on the two halves."""
+    try:
+        return [client.generate_json(
+            prompt=f"{topic}This is {label} of a lecture transcript. Write the study notes for it.\n\nTranscript:\n{chunk}",
+            schema=LECTURE_CHUNK_SCHEMA,
+            system_prompt=LECTURE_CHUNK_SYSTEM,
+            max_tokens=LECTURE_CHUNK_TOKENS,
+        )]
+    except ValueError:
+        if depth >= 2 or len(chunk) < 1500:
+            raise
+        mid = chunk.rfind(" ", 0, len(chunk) // 2)
+        if mid < 1:
+            mid = len(chunk) // 2
+        return (_chunk_notes(client, chunk[:mid], label, topic, depth + 1)
+                + _chunk_notes(client, chunk[mid:], label, topic, depth + 1))
+
+
+def _merge_lecture_notes(parts: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]], List[str]]:
+    """Join the per-part notes in lecture order: same heading in a row is one section, repeats are dropped."""
+    sections: List[Dict[str, Any]] = []
+    concepts: Dict[str, Dict[str, str]] = {}
+    examples: List[str] = []
+    for part in parts:
+        for sec in part.get("sections") or []:
+            heading = str(sec.get("heading") or "").strip() or "Notes"
+            points = [str(p).strip() for p in sec.get("points") or [] if str(p).strip()]
+            if not points:
+                continue
+            if sections and sections[-1]["heading"].lower() == heading.lower():
+                sections[-1]["points"].extend(points)
+            else:
+                sections.append({"heading": heading, "points": points})
+        for item in part.get("key_concepts") or []:
+            term = str(item.get("term") or "").strip()
+            if term:
+                concepts.setdefault(term.lower(), {"term": term, "explanation": str(item.get("explanation") or "").strip()})
+        for ex in part.get("examples") or []:
+            ex = str(ex).strip()
+            if ex and ex not in examples:
+                examples.append(ex)
+    return sections, list(concepts.values()), examples
+
+
+def _build_lecture(
+    client: LocalLLMClient, full_transcript: str, title_hint: str, notes_dir: Path, stamp: str, now: datetime,
+) -> Path:
+    """Turn a lecture transcript into study notes: notes per part (fast model), then a synthesis (main model)."""
+    # Speaker tags and clock times are noise for a lecture; keep the words only.
+    spoken = " ".join(_TRANSCRIPT_PREFIX.sub("", full_transcript).split())
+    topic = f"Lecture topic: {title_hint.strip()}\n" if title_hint.strip() else ""
+
+    fast = LocalLLMClient(task="lecture_notes")
+    budget = max(2000, int((fast.num_ctx - 500 - LECTURE_CHUNK_TOKENS) * 2.2))
+    blocks = _chunk_text(spoken, max_chars=budget)
+    print(f"\n[LLM] Taking lecture notes ({len(blocks)} part(s), model {fast.model})...")
+    parts: List[Dict[str, Any]] = []
+    for idx, block in enumerate(blocks, start=1):
+        print(f"  Notes for part {idx}/{len(blocks)}...")
+        try:
+            parts.extend(_chunk_notes(fast, block, f"part {idx} of {len(blocks)}", topic))
+        except Exception as exc:
+            print(f"[WARN] Part {idx} could not be summarised and is only in the transcript: {exc}", file=sys.stderr)
+    sections, concepts, examples = _merge_lecture_notes(parts)
+    if not sections:
+        raise ValueError("No notes could be produced from the transcript.")
+
+    print(f"[LLM] Writing overview and review questions (model {client.model})...")
+    outline = "\n".join(f"- {s['heading']}: {s['points'][0]}" for s in sections)
+    outline += "\n\nKey terms: " + ", ".join(c["term"] for c in concepts[:40])
+    outline = outline[:_chunk_budget(client)]
+    final = client.generate_json(
+        prompt=f"{topic}Outline of the notes taken from a lecture:\n\n{outline}",
+        schema=LECTURE_FINAL_SCHEMA,
+        system_prompt=LECTURE_FINAL_SYSTEM,
+        max_tokens=LECTURE_FINAL_TOKENS,
+    )
+
+    title = title_hint.strip() or str(final.get("lecture_title") or "Lecture")
+    notes_md = "\n\n".join(
+        f"### {s['heading']}\n" + "\n".join(f"- {p}" for p in s["points"]) for s in sections
+    )
+    concepts_md = "\n".join(f"- **{c['term']}**: {c['explanation']}" for c in concepts) or "- None recorded"
+    examples_md = "\n".join(f"- {e}" for e in examples) or "- None recorded"
+    takeaways_md = "\n".join(f"- {t}" for t in final.get("key_takeaways") or []) or "- None recorded"
+    questions_md = "\n".join(f"{n}. {q}" for n, q in enumerate(final.get("review_questions") or [], start=1)) or "- None recorded"
+    study_md = "\n".join(f"- {s}" for s in final.get("further_study") or []) or "- None recorded"
+
+    path = notes_dir / f"Lecture_{_slugify(title)}_{stamp}.md"
+    path.write_text(
+        f"# Lecture Notes: {title}\n\n"
+        f"**Date & Time:** {now.strftime('%d-%m-%Y %H:%M')}\n\n"
+        f"## Overview\n{final.get('overview', '')}\n\n"
+        f"## Key Takeaways\n{takeaways_md}\n\n"
+        f"## Notes\n{notes_md}\n\n"
+        f"## Key Concepts\n{concepts_md}\n\n"
+        f"## Examples, Commands & Formulas\n{examples_md}\n\n"
+        f"## Review Questions\n{questions_md}\n\n"
+        f"## Further Study\n{study_md}\n\n"
+        f"---\n"
+        f"<details><summary>Full transcript</summary>\n\n```text\n{full_transcript}\n```\n\n</details>\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 class LiveMeetingRecorder:
     def __init__(
         self,
         device_index: Optional[int] = None,
         mic_index: Optional[int] = None,
         chunk_seconds: int = 25,
+        lecture: bool = False,
     ) -> None:
+        self.lecture = lecture
         self.device_index = device_index
         self.mic_index = mic_index
         self.chunk_seconds = chunk_seconds
@@ -271,16 +471,15 @@ class LiveMeetingRecorder:
                     f.write(line + "\n")
 
     def run_session(self, title_hint: str = "", sync_todos: bool = False) -> Path:
-        client = LocalLLMClient(task="meeting")
+        client = LocalLLMClient(task="lecture" if self.lecture else "meeting")
         if not client.is_alive():
             raise RuntimeError(f"Ollama server is not reachable at {client.base_url}. Run 'make serve' first.")
 
         # Pre-load Whisper (CPU or OpenVINO NPU/GPU) before starting live streams
         self.transcriber._get_backend()
 
-        notes_dir = Path(os.getenv("NOTES_DIR", "./data/notes"))
-        notes_dir.mkdir(parents=True, exist_ok=True)
         now = datetime.now()
+        notes_dir = _day_dir(now)
         session_stamp = now.strftime("%Y%m%d_%H%M%S")
         live_log_path = notes_dir / f"live_transcript_{session_stamp}.txt"
         live_log_path.write_text(f"Live Transcript Started: {now.strftime('%d-%m-%Y %H:%M')}\n\n", encoding="utf-8")
@@ -301,13 +500,17 @@ class LiveMeetingRecorder:
                         break
 
             # Use MME default mic (avoids Intel SST WASAPI exclusive lock during Teams calls)
-            mic_idx = self.mic_index if self.mic_index is not None else mme_info["defaultInputDevice"]
+            # A lecture is played on this PC: the microphone only adds room noise, so it is opt-in via --mic.
+            if self.mic_index is not None:
+                mic_idx = self.mic_index
+            else:
+                mic_idx = None if self.lecture else mme_info["defaultInputDevice"]
 
             stream_threads: List[threading.Thread] = []
             if loopback_idx is not None:
                 t_team = threading.Thread(
                     target=self._capture_wasapi_device,
-                    args=(p, loopback_idx, "Team/Call"),
+                    args=(p, loopback_idx, "Lecture" if self.lecture else "Team/Call"),
                     daemon=True,
                 )
                 stream_threads.append(t_team)
@@ -334,8 +537,9 @@ class LiveMeetingRecorder:
             threading.Thread(target=_wait_for_stop, daemon=True).start()
 
             print("\n========================================================")
-            print(f"  LIVE MEETING CAPTURE STARTED (Transcribing every {self.chunk_seconds}s)")
-            print("  Press [ENTER] or click Stop in Dashboard to generate MoM...")
+            kind = "LECTURE" if self.lecture else "MEETING"
+            print(f"  LIVE {kind} CAPTURE STARTED (Transcribing every {self.chunk_seconds}s)")
+            print(f"  Press [ENTER] or click Stop in Dashboard to generate {'notes' if self.lecture else 'MoM'}...")
             print("========================================================\n")
 
             try:
@@ -362,7 +566,21 @@ class LiveMeetingRecorder:
         if not full_transcript:
             raise ValueError("No speech was captured during the session.")
 
-        mom_path = _build_mom(client, full_transcript, title_hint, notes_dir, session_stamp, now, sync_todos)
+        try:
+            if self.lecture:
+                mom_path = _build_lecture(client, full_transcript, title_hint, notes_dir, session_stamp, now)
+            else:
+                mom_path = _build_mom(client, full_transcript, title_hint, notes_dir, session_stamp, now, sync_todos)
+        except Exception as exc:
+            # The transcript is already on disk: say where, and how to retry without re-recording the meeting.
+            retry_flag = "--lecture" if self.lecture else "--sync-todos"
+            print(
+                f"[ERROR] The transcript was saved but the notes could not be written: {exc}\n"
+                f"        Transcript: {live_log_path}\n"
+                f'        Retry: python -m src.workflows.meeting_mom --from-transcript "{live_log_path}" {retry_flag}',
+                file=sys.stderr,
+            )
+            raise
 
         # Clean up temporary raw live log once merged into the MoM file
         live_log_path.unlink(missing_ok=True)
@@ -374,15 +592,17 @@ def generate_mom_from_transcript(
     title_hint: str = "",
     sync_todos: bool = False,
     session_stamp: Optional[str] = None,
+    lecture: bool = False,
 ) -> Path:
-    client = LocalLLMClient(task="meeting")
+    client = LocalLLMClient(task="lecture" if lecture else "meeting")
     if not client.is_alive():
         raise RuntimeError(f"Ollama server is not reachable at {client.base_url}. Run 'make serve' first.")
 
-    notes_dir = Path(os.getenv("NOTES_DIR", "./data/notes"))
-    notes_dir.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
+    notes_dir = _day_dir(now)
     stamp = session_stamp or now.strftime("%Y%m%d_%H%M%S")
+    if lecture:
+        return _build_lecture(client, full_transcript, title_hint, notes_dir, stamp, now)
     return _build_mom(client, full_transcript, title_hint, notes_dir, stamp, now, sync_todos)
 
 
@@ -394,7 +614,12 @@ def cli_main() -> None:
     parser.add_argument("--title", type=str, default="", help="Optional meeting title")
     parser.add_argument("--sync-todos", action="store_true", help="Push action items to To-Do widget & Excel")
     parser.add_argument("--from-transcript", type=str, default="", help="Generate MoM from an existing transcript .txt file")
+    parser.add_argument(
+        "--lecture", action="store_true",
+        help="Lecture mode: system audio only (add --mic to include the microphone) and study notes instead of MoM",
+    )
     args = parser.parse_args()
+    what = "Lecture notes" if args.lecture else "Meeting Minutes"
 
     if args.list_devices:
         list_audio_devices()
@@ -407,17 +632,19 @@ def cli_main() -> None:
             sys.exit(1)
         raw_txt = txt_path.read_text(encoding="utf-8")
         try:
-            out_path = generate_mom_from_transcript(raw_txt, title_hint=args.title, sync_todos=args.sync_todos)
+            out_path = generate_mom_from_transcript(
+                raw_txt, title_hint=args.title, sync_todos=args.sync_todos, lecture=args.lecture,
+            )
         except Exception as exc:
             print(f"[ERROR] {exc}", file=sys.stderr)
             sys.exit(1)
-        print(f"\n[SUCCESS] Meeting Minutes saved to: {out_path}")
+        print(f"\n[SUCCESS] {what} saved to: {out_path}")
         return
 
     try:
-        recorder = LiveMeetingRecorder(device_index=args.device, mic_index=args.mic)
+        recorder = LiveMeetingRecorder(device_index=args.device, mic_index=args.mic, lecture=args.lecture)
         out_path = recorder.run_session(title_hint=args.title, sync_todos=args.sync_todos)
-        print(f"\n[SUCCESS] Meeting Minutes saved to: {out_path}")
+        print(f"\n[SUCCESS] {what} saved to: {out_path}")
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)

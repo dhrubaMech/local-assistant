@@ -802,19 +802,25 @@ ApplicationWindow {
                             readonly property bool running: backend.meetingState === "running"
                             readonly property bool stopping: backend.meetingState === "stopping"
                             property bool addTodos: true
+                            property bool lecture: false   // study notes from system audio instead of meeting minutes
                             hintLines: 2
                             contentSpacing: Theme.s(6)   // gap below the controls, above the button
                             extrasGap: Theme.s(6)        // gap between the hint text and the file name field
-                            icon: "groups"
+                            icon: lecture ? "school" : "groups"
                             tone: Theme.coral
-                            title: running ? "Capturing the meeting…" : stopping ? "Generating minutes…" : "Live Meeting Minutes"
-                            hint: "Capture a live call and get Minutes of Meeting"
+                            title: lecture
+                                ? (running ? "Capturing the lecture…" : stopping ? "Writing the notes…" : "Lecture Notes")
+                                : (running ? "Capturing the meeting…" : stopping ? "Generating minutes…" : "Live Meeting Minutes")
+                            hint: lecture ? "Capture a lecture or video playing on this PC and get study notes"
+                                          : "Capture a live call and get Minutes of Meeting"
                             actionTint: running ? Theme.danger : Theme.coral
                             actionIcon: running ? "stop" : stopping ? "hourglass_empty" : "play_arrow"
-                            actionText: running ? "Stop & Generate MoM" : stopping ? "Generating MoM…" : "Start Live Meeting"
+                            actionText: lecture
+                                ? (running ? "Stop & Write Notes" : stopping ? "Writing Notes…" : "Start Lecture")
+                                : (running ? "Stop & Generate MoM" : stopping ? "Generating MoM…" : "Start Live Meeting")
                             busy: stopping
                             pulsing: running || stopping
-                            onTriggered: backend.toggleMeeting(meetingPage.addTodos, meetingName.text)
+                            onTriggered: backend.toggleMeeting(meetingPage.addTodos, meetingName.text, meetingPage.lecture)
 
                             // Options apply when the meeting starts; locked while one is in progress.
                             RowLayout {
@@ -827,43 +833,20 @@ ApplicationWindow {
                                     enabled: backend.meetingState === "idle"
                                     placeholderText: "File name (optional)"
                                 }
-                                Item {
-                                    Layout.preferredWidth: todoOption.width
-                                    Layout.preferredHeight: meetingName.implicitHeight
-                                    opacity: backend.meetingState === "idle" ? 1 : 0.6
-                                    Row {
-                                        id: todoOption
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        spacing: Theme.s(8)
-                                        Rectangle {
-                                            width: Theme.s(20)
-                                            height: width
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            radius: Theme.s(6)
-                                            color: meetingPage.addTodos ? Theme.coral : Theme.well
-                                            border.width: 1
-                                            border.color: meetingPage.addTodos ? Theme.coral : Theme.wellLine
-                                            Icon {
-                                                anchors.centerIn: parent
-                                                name: "check"
-                                                size: 14
-                                                color: Theme.accentInk
-                                                visible: meetingPage.addTodos
-                                            }
-                                        }
-                                        Text {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: "Add to To-Do"
-                                            color: Theme.ink2
-                                            font.pixelSize: Theme.s(13)
-                                        }
-                                    }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        enabled: backend.meetingState === "idle"
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: meetingPage.addTodos = !meetingPage.addTodos
-                                    }
+                                CheckOption {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    text: "To-Do?"
+                                    // Lecture notes have no action items, so the option is off while Lecture is on.
+                                    checked: meetingPage.addTodos && !meetingPage.lecture
+                                    enabled: backend.meetingState === "idle" && !meetingPage.lecture
+                                    onClicked: meetingPage.addTodos = !meetingPage.addTodos
+                                }
+                                CheckOption {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    text: "Lecture"
+                                    checked: meetingPage.lecture
+                                    enabled: backend.meetingState === "idle"
+                                    onClicked: meetingPage.lecture = !meetingPage.lecture
                                 }
                             }
                         }

@@ -51,6 +51,7 @@ local-assistant/
 - [x] **Stage 3: To-Do manager** — tasks with deadlines taken from the written text, Excel sync, floating widget.
 - [x] **Stage 4: Speech-to-text** — offline Whisper, voice notes, voice tasks.
 - [x] **Stage 5: Live Meeting Minutes** — chunked call transcription and a structured MoM. WASAPI / Teams dual-audio routing is still being tuned.
+  - **Lecture mode**: tick **Lecture** on the Live Meeting card to capture only the audio playing on the PC (a lecture video, a webinar) and get study notes in `data/notes/<DD-MM-YYYY>/Lecture_<title>_<stamp>.md`: overview, key takeaways, notes by topic, key concepts, examples/commands/formulas, review questions and further study, with the full transcript folded at the end. It uses its own prompts and no To-Do sync. A one-hour lecture takes several minutes to turn into notes. The microphone is not recorded; to add it from the command line use `--lecture --mic <index>`. Rebuild notes from a saved transcript with `make mom-from FILE=... LECTURE=1`.
 - [x] **Stage 6: Glass dashboard and chat** — PySide6 dashboard, model and device switches, general chat with saved history.
 
 ---
@@ -109,7 +110,7 @@ The glass dashboard has one settings row: LLM model, Think, LLM CPU/GPU, Whisper
 - **Rephraser.** Tones: `professional` (default), `concise`, `jira`, `friendly`. Each tone has its own instruction. Jira is impersonal and terse.
 - **Excel to Jira.** Pick an `.xlsx`, `.xls`, or `.csv`. Empty rows are skipped. One bad row does not drop the tickets that already succeeded. Output goes to `./data/jira_exports/`.
 - **Voice note.** Records, writes a Markdown note under `./data/notes/`, and can push action items to To-Do.
-- **Live meeting.** Optional file name (blank keeps the usual `MoM_<stamp>_<title>.md` name). **Add to To-Do** controls whether action items are added; the Markdown file is unchanged either way. Press Stop and wait: transcription catches up before the MoM is written. Long transcripts are summarised in passes so they fit the context window.
+- **Live meeting.** Optional file name (blank keeps the usual `MoM_<title>_<stamp>.md` name; files go in a dated folder such as `data/notes/15-12-2026/`, together with `live_transcript_<stamp>.txt`). **Add to To-Do** controls whether action items are added; the Markdown file is unchanged either way. Press Stop and wait: transcription catches up before the MoM is written. Long transcripts are summarised in passes so they fit the context window.
 - **General chat.** See below.
 
 Only one dashboard instance runs. A second launch focuses the window that is already open. `DASHBOARD_START=bubble` (or `--bubble`) starts it collapsed to the taskbar bubble.
@@ -140,8 +141,8 @@ Big models are slow on this CPU, so short jobs use a smaller one. Only language 
 
 | Job | Model |
 | :--- | :--- |
-| Rephraser, To-Do splitting, Excel to Jira, Voice note structuring | **Fast model**: `LLM_MODEL_FAST`, default `qwen3:4b` |
-| General chat, Live meeting minutes | **Main model**: `LLM_MODEL` (the dashboard LLM dropdown) |
+| Rephraser, To-Do splitting, Excel to Jira, Voice note structuring, Lecture notes per part | **Fast model**: `LLM_MODEL_FAST`, default `qwen3:4b` |
+| General chat, Live meeting minutes, Lecture overview and review questions | **Main model**: `LLM_MODEL` (the dashboard LLM dropdown) |
 
 - The fast model is used only when the main model is 7B or larger. If you pick a small main model such as `qwen2.5:3b`, everything uses it.
 - If the fast model is not installed, the main model is used and a hint is written to the log. Install it with `ollama pull qwen3:4b` (`make download-llm` pulls it too).
@@ -235,6 +236,7 @@ make meeting TITLE="Sprint Sync"
 | `LLM_MODEL_FAST` | *(auto)* | Smaller model for short jobs (see below). Empty = `qwen3:4b` when the main model is 7B or larger. `main` turns it off |
 | `LLM_MODEL_<TASK>` | *(none)* | Per-task override: `LLM_MODEL_REPHRASE`, `_TODO`, `_JIRA`, `_VOICE_NOTE`, `_CHAT`, `_MEETING`. `main` = use the main model |
 | `LLM_CONTEXT_WINDOW` | `4096` | Context size (`num_ctx`) |
+| `LLM_TIMEOUT` | `300` | Seconds Ollama may stay silent before a request gives up. Answers are streamed, so long answers are fine |
 | `LLM_THINK` | `false` | Qwen thinking mode. The dashboard Think switch writes this |
 | `LLM_DEVICE` | `CPU` | `CPU` or `GPU`. The dashboard LLM button writes this |
 | `WHISPER_MODEL` | `small` | `small`, `medium`, or `large-v3-turbo` |

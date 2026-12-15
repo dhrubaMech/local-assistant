@@ -194,7 +194,7 @@ class LocalChatSession:
 
         # Keep the clean question in the history; /no_think (when Think is OFF) is only added to the request.
         self.messages.append({"role": "user", "content": full_prompt})
-        outgoing_prompt = self.client._apply_think_directive(full_prompt)
+        outgoing_prompt = self.client._apply_think_directive(full_prompt, self.client.think)
         request_messages = self.messages[:-1] + [{"role": "user", "content": outgoing_prompt}]
 
         payload: Dict[str, Any] = {

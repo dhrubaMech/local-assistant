@@ -3,7 +3,7 @@ import os
 import re
 import sys
 import time
-from typing import Any, Dict, FrozenSet, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 import requests
 from dotenv import load_dotenv
 
@@ -15,7 +15,7 @@ load_dotenv()
 #   LLM_MODEL_FAST=<tag>          the fast model (default qwen3:4b); "main" turns fast routing off
 #   LLM_MODEL_<TASK>=<tag>        per-task override, e.g. LLM_MODEL_JIRA=qwen3:8b or LLM_MODEL_CHAT=main
 # If a chosen model is not installed in Ollama, the main model is used instead.
-FAST_TASKS = ("rephrase", "todo", "jira", "voice_note")
+FAST_TASKS = ("rephrase", "todo", "jira", "voice_note", "lecture_notes")
 DEFAULT_FAST_MODEL = "qwen3:4b"
 BIG_MODEL_BILLIONS = 7
 ROUTING_OFF = ("main", "off", "none", "same")
@@ -118,11 +118,39 @@ class LocalLLMClient:
         except requests.RequestException:
             return False
 
-    def _apply_think_directive(self, prompt: str) -> str:
-        """Append /no_think for Qwen3 models when Think mode is OFF."""
-        if not self.think and "qwen3" in self.model.lower():
+    def _apply_think_directive(self, prompt: str, think: bool) -> str:
+        """Append /no_think for Qwen3 models when thinking is OFF."""
+        if not think and "qwen3" in self.model.lower():
             return f"{prompt}\n/no_think"
         return prompt
+
+    def _post_generate(self, payload: Dict[str, Any]) -> str:
+        """POST /api/generate and return the full answer text.
+
+        The answer is streamed, so a long answer on a slow CPU never hits a total-time limit: the timeout
+        (LLM_TIMEOUT seconds, default 300) only fires if Ollama sends nothing at all for that long.
+        """
+        timeout_s = float(os.getenv("LLM_TIMEOUT", "300"))
+        parts: List[str] = []
+        thinking_chars = 0
+        self.last_run = ""  # how the last answer ended, for error messages
+        with requests.post(
+            f"{self.base_url}/api/generate", json={**payload, "stream": True}, stream=True, timeout=(10, timeout_s)
+        ) as resp:
+            resp.raise_for_status()
+            for line in resp.iter_lines():
+                if not line:
+                    continue
+                obj = json.loads(line)
+                if obj.get("error"):
+                    raise RuntimeError(str(obj["error"]))
+                parts.append(obj.get("response", ""))
+                thinking_chars += len(obj.get("thinking") or "")
+                if obj.get("done"):
+                    self.last_run = (f"model={self.model}, done_reason={obj.get('done_reason')}, "
+                                     f"tokens={obj.get('eval_count')}, thinking_chars={thinking_chars}")
+                    break
+        return "".join(parts)
 
     def generate_text(
         self,
@@ -130,14 +158,16 @@ class LocalLLMClient:
         system_prompt: Optional[str] = None,
         temperature: float = 0.3,
         max_tokens: int = 1024,
+        think: Optional[bool] = None,
     ) -> str:
-        """Generate standard text output from the local LLM."""
+        """Generate standard text output from the local LLM. `think` overrides the dashboard Think switch."""
         self._refresh_config()
+        think = self.think if think is None else think
         payload: Dict[str, Any] = {
             "model": self.model,
-            "prompt": self._apply_think_directive(prompt),
+            "prompt": self._apply_think_directive(prompt, think),
             "stream": False,
-            "think": self.think,
+            "think": think,
             "options": {
                 "temperature": temperature,
                 "num_ctx": self.num_ctx,
@@ -148,10 +178,7 @@ class LocalLLMClient:
         if system_prompt:
             payload["system"] = system_prompt
 
-        resp = requests.post(f"{self.base_url}/api/generate", json=payload, timeout=300)
-        resp.raise_for_status()
-        raw_reply = resp.json().get("response", "")
-        return strip_think_tags(raw_reply)
+        return strip_think_tags(self._post_generate(payload))
 
     def generate_json(
         self,
@@ -161,14 +188,14 @@ class LocalLLMClient:
         temperature: float = 0.1,
         max_tokens: int = 1024,
     ) -> Dict[str, Any]:
-        """Generate structured JSON guaranteed to follow the provided JSON schema."""
+        """Generate structured JSON guaranteed to follow the provided JSON schema (never thinks: it only burns tokens)."""
         self._refresh_config()
         payload: Dict[str, Any] = {
             "model": self.model,
-            "prompt": self._apply_think_directive(prompt),
+            "prompt": self._apply_think_directive(prompt, False),
             "format": schema,
             "stream": False,
-            "think": self.think,
+            "think": False,
             "options": {
                 "temperature": temperature,
                 "num_ctx": self.num_ctx,
@@ -179,15 +206,24 @@ class LocalLLMClient:
         if system_prompt:
             payload["system"] = system_prompt
 
-        resp = requests.post(f"{self.base_url}/api/generate", json=payload, timeout=300)
-        resp.raise_for_status()
-        raw_text = strip_think_tags(resp.json().get("response", "{}"))
+        raw_text = strip_think_tags(self._post_generate(payload))
+        if not raw_text.strip():
+            # Some models answer nothing when a schema grammar is enforced: ask for the JSON in plain text instead.
+            print(f"[LLM] Empty structured answer ({self.last_run}); retrying with the schema in the prompt...",
+                  file=sys.stderr)
+            payload.pop("format")
+            payload["prompt"] = self._apply_think_directive(
+                f"{prompt}\n\nReply with ONLY a JSON object that matches this JSON schema:\n{json.dumps(schema)}", False
+            )
+            raw_text = strip_think_tags(self._post_generate(payload))
+            found = re.search(r"\{.*\}", raw_text, re.S)
+            raw_text = found.group(0) if found else raw_text
         try:
             return json.loads(raw_text)
         except json.JSONDecodeError as exc:
             raise ValueError(
-                "The model's JSON answer was cut off or malformed (it may have hit the token limit). "
-                f"Try again or pick another LLM. ({exc})"
+                "The model's JSON answer was empty, cut off or malformed (it may have hit the token limit). "
+                f"Try again or pick another LLM. ({exc}; {self.last_run})"
             ) from exc
 
 

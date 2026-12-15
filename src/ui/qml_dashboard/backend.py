@@ -213,6 +213,7 @@ class Backend(QObject):
         self._meeting = "idle"
         self._meeting_proc: Optional[subprocess.Popen] = None
         self._meeting_file_name = ""
+        self._meeting_lecture = False
         self._meeting_wall_start = 0.0
 
         self._chat_busy = False
@@ -845,21 +846,25 @@ class Backend(QObject):
         self._spawn(work)
 
     # --- Live meeting ---
-    @Slot(bool, str)
-    def toggleMeeting(self, add_todos: bool = True, file_name: str = "") -> None:
+    @Slot(bool, str, bool)
+    def toggleMeeting(self, add_todos: bool = True, file_name: str = "", lecture: bool = False) -> None:
         if self._meeting == "idle":
-            self._start_meeting(add_todos, file_name)
+            self._start_meeting(add_todos, file_name, lecture)
         elif self._meeting == "running":
             self._stop_meeting()
 
-    def _start_meeting(self, add_todos: bool = True, file_name: str = "") -> None:
-        self._log("=== Starting Live Meeting Minutes ===", "info")
+    def _start_meeting(self, add_todos: bool = True, file_name: str = "", lecture: bool = False) -> None:
+        self._meeting_lecture = lecture
+        self._log("=== Starting Lecture Notes ===" if lecture else "=== Starting Live Meeting Minutes ===", "info")
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         # The MoM itself is unchanged either way; the flag only controls whether action items reach the To-Do list.
         cmd = [sys.executable, "-u", "-m", "src.workflows.meeting_mom"]
-        if add_todos:
+        if lecture:
+            add_todos = False  # lecture notes have no action items
+            cmd.append("--lecture")
+        elif add_todos:
             cmd.append("--sync-todos")
         try:
             proc = subprocess.Popen(
@@ -875,7 +880,7 @@ class Backend(QObject):
         self._meeting_started = time.perf_counter()
         self._meeting_wall_start = time.time()
         self._meeting_file_name = (file_name or "").strip()
-        self._log(f"[Meeting] Action items -> To-Do: {'ON' if add_todos else 'OFF'}"
+        self._log(("[Lecture] System audio only, study notes" if lecture else f"[Meeting] Action items -> To-Do: {'ON' if add_todos else 'OFF'}")
                   + (f" | file name: {self._meeting_file_name}" if self._meeting_file_name else " | file name: automatic"), "dim")
         self._update(self.toolsChanged, meeting="running")
 
@@ -894,7 +899,7 @@ class Backend(QObject):
         proc = self._meeting_proc
         if proc is None:
             return
-        self._log("[Meeting] Stopping capture & generating MoM…", "info")
+        self._log(f"[Meeting] Stopping capture & generating {'lecture notes' if self._meeting_lecture else 'MoM'}…", "info")
         self._update(self.toolsChanged, meeting="stopping")
         try:
             if proc.stdin:
@@ -910,9 +915,10 @@ class Backend(QObject):
         stem = _safe_filename(name)
         if not stem:
             return
-        notes = Path(os.getenv("DATA_DIR", "./data")).resolve() / "notes"
+        notes = Path(os.getenv("NOTES_DIR", "./data/notes")).resolve()
         try:
-            fresh = [p for p in notes.glob("MoM_*.md") if p.stat().st_mtime >= started - 2]
+            pattern = "Lecture_*.md" if self._meeting_lecture else "MoM_*.md"
+            fresh = [p for p in notes.glob(f"*/{pattern}") if p.stat().st_mtime >= started - 2]
         except OSError:
             fresh = []
         if not fresh:
