@@ -819,13 +819,40 @@ ApplicationWindow {
                                 ? (running ? "Stop & Write Notes" : stopping ? "Writing Notes…" : "Start Lecture")
                                 : (running ? "Stop & Generate MoM" : stopping ? "Generating MoM…" : "Start Live Meeting")
                             busy: stopping
-                            pulsing: running || stopping
+                            pulsing: (running && !backend.meetingPaused) || stopping
                             onTriggered: backend.toggleMeeting(meetingPage.addTodos, meetingName.text, meetingPage.lecture)
 
                             // Options apply when the meeting starts; locked while one is in progress.
+                            // While capturing, the options are locked, so this row gives way to Pause and Mute.
+                            RowLayout {
+                                width: parent.width
+                                spacing: Theme.s(10)
+                                visible: meetingPage.running
+                                GlassButton {
+                                    Layout.fillWidth: true
+                                    pill: true
+                                    filled: backend.meetingPaused
+                                    tint: Theme.coral
+                                    icon: backend.meetingPaused ? "play_arrow" : "pause"
+                                    text: backend.meetingPaused ? "Resume" : "Pause"
+                                    tip: "Stop recording for a while; nothing is captured until you resume"
+                                    onClicked: backend.toggleMeetingPause()
+                                }
+                                GlassButton {
+                                    Layout.fillWidth: true
+                                    pill: true
+                                    filled: backend.meetingMuted
+                                    tint: Theme.danger
+                                    icon: backend.meetingMuted ? "mic_off" : "mic"
+                                    text: backend.meetingMuted ? "Unmute" : "Mute"
+                                    tip: "Mute your microphone; the speakers are still captured"
+                                    onClicked: backend.toggleMeetingMute()
+                                }
+                            }
                             RowLayout {
                                 width: parent.width
                                 spacing: Theme.s(14)
+                                visible: !meetingPage.running
                                 GlassInput {
                                     id: meetingName
                                     Layout.fillWidth: true

@@ -329,7 +329,14 @@ def _build_lecture(
 ) -> Path:
     """Turn a lecture transcript into study notes: notes per part (fast model), then a synthesis (main model)."""
     # Speaker tags and clock times are noise for a lecture; keep the words only.
-    spoken = " ".join(_TRANSCRIPT_PREFIX.sub("", full_transcript).split())
+    # Capture is the same as for meetings, so the mic also hears the speakers: when the speaker (loopback) lines
+    # exist, drop the mic's "[You]" lines instead of taking the same speech twice. Mic-only sessions keep everything.
+    speaker_lines = [
+        ln for ln in full_transcript.splitlines()
+        if _TRANSCRIPT_PREFIX.match(ln) and not re.match(r"\[[\d:]+\]\s*\[You\]", ln)
+    ]
+    source = "\n".join(speaker_lines) if speaker_lines else full_transcript
+    spoken = " ".join(_TRANSCRIPT_PREFIX.sub("", source).split())
     topic = f"Lecture topic: {title_hint.strip()}\n" if title_hint.strip() else ""
 
     fast = LocalLLMClient(task="lecture_notes")
@@ -404,9 +411,13 @@ class LiveMeetingRecorder:
         self._audio_queue: queue.Queue[Optional[Tuple[np.ndarray, int, str, datetime]]] = queue.Queue()
         self._transcript_lines: List[str] = []
         self._stop_event = threading.Event()
+        self._paused = threading.Event()      # drop all audio (both streams)
+        self._muted = threading.Event()       # drop the microphone ("You") only
+        self._capture_live: List[str] = []    # tags of streams that opened
+        self._capture_errors: List[str] = []  # why the others did not
 
     def _capture_wasapi_device(self, p: pyaudio.PyAudio, dev_index: int, speaker_tag: str) -> None:
-        """Capture either a WASAPI loopback speaker device or a WASAPI microphone using paInt16."""
+        """Capture either a WASAPI loopback speaker device or a WASAPI microphone (16-bit, else 32-bit float or int)."""
         try:
             dev_info = p.get_device_info_by_index(dev_index)
             native_sr = int(dev_info["defaultSampleRate"])
@@ -415,12 +426,19 @@ class LiveMeetingRecorder:
 
             buffer: List[np.ndarray] = []
             collected = 0
+            dtype, scale = np.int16, 32768.0  # set to the format that actually opened, below
 
             def _callback(in_data: bytes, frame_count: int, time_info: dict, status: int) -> tuple:
                 nonlocal buffer, collected
                 if self._stop_event.is_set():
                     return (None, pyaudio.paComplete)
-                pcm = np.frombuffer(in_data, dtype=np.int16).astype(np.float32) / 32768.0
+                if self._paused.is_set() or (self._muted.is_set() and speaker_tag == "You"):
+                    if buffer:  # keep what was heard before the pause or mute, then drop audio until it is lifted
+                        self._audio_queue.put((np.concatenate(buffer), native_sr, speaker_tag, datetime.now()))
+                        buffer = []
+                        collected = 0
+                    return (None, pyaudio.paContinue)
+                pcm = np.frombuffer(in_data, dtype=dtype).astype(np.float32) / scale
                 mono = pcm.reshape(-1, channels).mean(axis=1) if channels > 1 else pcm
                 buffer.append(mono.copy())
                 collected += len(mono)
@@ -431,16 +449,39 @@ class LiveMeetingRecorder:
                 return (None, pyaudio.paContinue)
 
             print(f"[Audio] Capturing {speaker_tag}: '{dev_info['name']}' @ {native_sr} Hz ({channels}ch)")
-            stream = p.open(
-                format=pyaudio.paInt16,
-                channels=channels,
-                rate=native_sr,
-                input=True,
-                input_device_index=dev_index,
-                frames_per_buffer=1024,
-                stream_callback=_callback,
+            # WASAPI shared mode is picky about sample format and buffer size (USB speakers often mix in 24-bit/float),
+            # so on "Unanticipated host error" try the next combination. Other sample rates were tried: -9997.
+            stream = None
+            last_exc: Optional[Exception] = None
+            formats = (
+                (pyaudio.paInt16, np.int16, 32768.0),
+                (pyaudio.paFloat32, np.float32, 1.0),
+                (pyaudio.paInt32, np.int32, 2147483648.0),
             )
-            stream.start_stream()
+            # Buffer size 0 lets the device pick its own period, which some USB audio devices insist on.
+            for frames, (fmt, dtype, scale) in [(n, f) for n in (1024, 0) for f in formats]:
+                try:
+                    stream = p.open(
+                        format=fmt,
+                        channels=channels,
+                        rate=native_sr,
+                        input=True,
+                        input_device_index=dev_index,
+                        frames_per_buffer=frames,
+                        stream_callback=_callback,
+                    )
+                    stream.start_stream()
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if stream is not None:
+                        stream.close()
+                        stream = None
+                    print(f"[Audio] {speaker_tag}: {np.dtype(dtype).name}, buffer {frames} failed ({exc}); trying the next one...")
+            if stream is None:
+                raise last_exc or RuntimeError("no usable audio format")
+
+            self._capture_live.append(speaker_tag)
             while not self._stop_event.is_set() and stream.is_active():
                 time.sleep(0.2)
             stream.stop_stream()
@@ -449,6 +490,7 @@ class LiveMeetingRecorder:
             if buffer:
                 self._audio_queue.put((np.concatenate(buffer), native_sr, speaker_tag, datetime.now()))
         except Exception as exc:
+            self._capture_errors.append(f"{speaker_tag}: {exc}")
             print(f"[WARN] Audio capture error on '{speaker_tag}': {exc}", file=sys.stderr)
 
     def _transcribe_worker(self, live_log_path: Path) -> None:
@@ -500,17 +542,15 @@ class LiveMeetingRecorder:
                         break
 
             # Use MME default mic (avoids Intel SST WASAPI exclusive lock during Teams calls)
-            # A lecture is played on this PC: the microphone only adds room noise, so it is opt-in via --mic.
-            if self.mic_index is not None:
-                mic_idx = self.mic_index
-            else:
-                mic_idx = None if self.lecture else mme_info["defaultInputDevice"]
+            # Lecture and meeting capture are identical (some USB devices only open loopback next to the mic);
+            # only the notes step differs.
+            mic_idx = self.mic_index if self.mic_index is not None else mme_info["defaultInputDevice"]
 
             stream_threads: List[threading.Thread] = []
             if loopback_idx is not None:
                 t_team = threading.Thread(
                     target=self._capture_wasapi_device,
-                    args=(p, loopback_idx, "Lecture" if self.lecture else "Team/Call"),
+                    args=(p, loopback_idx, "Team/Call"),
                     daemon=True,
                 )
                 stream_threads.append(t_team)
@@ -525,11 +565,42 @@ class LiveMeetingRecorder:
                 stream_threads.append(t_mic)
                 t_mic.start()
 
+            def _wait_for_capture() -> None:
+                for _ in range(50):
+                    if self._capture_live or not any(t.is_alive() for t in stream_threads):
+                        return
+                    time.sleep(0.2)
+
+            _wait_for_capture()
+
+            # Fail fast instead of "recording" silence for the whole session.
+            if not self._capture_live:
+                self._stop_event.set()
+                self._audio_queue.put(None)
+                live_log_path.unlink(missing_ok=True)
+                raise RuntimeError(
+                    "No audio could be captured ("
+                    + ("; ".join(self._capture_errors) or "no loopback or microphone device found")
+                    + "). Check the Windows output device and that no app uses it in exclusive mode."
+                )
+
             stop_requested = threading.Event()
 
             def _wait_for_stop() -> None:
+                """stdin: the dashboard sends pause/resume/mute/unmute lines; Enter (or anything else) stops."""
+                commands = {
+                    "pause": (self._paused.set, "Paused: nothing is recorded until you resume"),
+                    "resume": (self._paused.clear, "Resumed"),
+                    "mute": (self._muted.set, "Microphone muted (speakers still captured)"),
+                    "unmute": (self._muted.clear, "Microphone on"),
+                }
                 try:
-                    sys.stdin.readline()
+                    while True:
+                        word = sys.stdin.readline().strip().lower()
+                        if word not in commands:
+                            break
+                        commands[word][0]()
+                        print(f"[Meeting] {commands[word][1]}")
                 except Exception:
                     pass
                 stop_requested.set()
@@ -616,7 +687,7 @@ def cli_main() -> None:
     parser.add_argument("--from-transcript", type=str, default="", help="Generate MoM from an existing transcript .txt file")
     parser.add_argument(
         "--lecture", action="store_true",
-        help="Lecture mode: system audio only (add --mic to include the microphone) and study notes instead of MoM",
+        help="Lecture mode: same capture as a meeting, but study notes instead of MoM (no To-Do sync)",
     )
     args = parser.parse_args()
     what = "Lecture notes" if args.lecture else "Meeting Minutes"

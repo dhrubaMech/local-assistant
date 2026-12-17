@@ -214,6 +214,8 @@ class Backend(QObject):
         self._meeting_proc: Optional[subprocess.Popen] = None
         self._meeting_file_name = ""
         self._meeting_lecture = False
+        self._meeting_paused = False
+        self._meeting_muted = False
         self._meeting_wall_start = 0.0
 
         self._chat_busy = False
@@ -274,6 +276,8 @@ class Backend(QObject):
     jiraBusy = _ro(bool, "_jira_busy", toolsChanged)
     voiceNoteState = _ro(str, "_voice_note", toolsChanged)
     meetingState = _ro(str, "_meeting", toolsChanged)
+    meetingPaused = _ro(bool, "_meeting_paused", toolsChanged)
+    meetingMuted = _ro(bool, "_meeting_muted", toolsChanged)
 
     chatBusy = _ro(bool, "_chat_busy", chatChanged)
     chatContext = _ro(str, "_chat_context_name", chatChanged)
@@ -880,9 +884,9 @@ class Backend(QObject):
         self._meeting_started = time.perf_counter()
         self._meeting_wall_start = time.time()
         self._meeting_file_name = (file_name or "").strip()
-        self._log(("[Lecture] System audio only, study notes" if lecture else f"[Meeting] Action items -> To-Do: {'ON' if add_todos else 'OFF'}")
+        self._log(("[Lecture] Study notes instead of minutes, no To-Do" if lecture else f"[Meeting] Action items -> To-Do: {'ON' if add_todos else 'OFF'}")
                   + (f" | file name: {self._meeting_file_name}" if self._meeting_file_name else " | file name: automatic"), "dim")
-        self._update(self.toolsChanged, meeting="running")
+        self._update(self.toolsChanged, meeting="running", meeting_paused=False, meeting_muted=False)
 
         def read() -> None:
             if proc.stdout is None:
@@ -894,6 +898,26 @@ class Backend(QObject):
                 self._log(text, level)
 
         self._spawn(read)
+
+    @Slot()
+    def toggleMeetingPause(self) -> None:
+        self._send_meeting_command("resume" if self._meeting_paused else "pause", meeting_paused=not self._meeting_paused)
+
+    @Slot()
+    def toggleMeetingMute(self) -> None:
+        self._send_meeting_command("unmute" if self._meeting_muted else "mute", meeting_muted=not self._meeting_muted)
+
+    def _send_meeting_command(self, word: str, **state) -> None:
+        """Pause/mute go to the capture process as a line on its stdin (an empty line there means stop)."""
+        proc = self._meeting_proc
+        if self._meeting != "running" or proc is None or proc.stdin is None:
+            return
+        try:
+            proc.stdin.write(word + "\n")
+            proc.stdin.flush()
+        except OSError:
+            return
+        self._update(self.toolsChanged, **state)
 
     def _stop_meeting(self) -> None:
         proc = self._meeting_proc
@@ -939,8 +963,9 @@ class Backend(QObject):
         proc = self._meeting_proc
         if proc is not None and proc.poll() is not None:
             self._meeting_proc = None
-            self._apply_meeting_file_name()
-            self._update(self.toolsChanged, meeting="idle")
+            if proc.returncode == 0:  # a failed session wrote no notes, so there is nothing to rename
+                self._apply_meeting_file_name()
+            self._update(self.toolsChanged, meeting="idle", meeting_paused=False, meeting_muted=False)
             took = fmt_secs(time.perf_counter() - getattr(self, "_meeting_started", time.perf_counter()))
             self._log(
                 f"[Meeting] Session finished in {took} "
