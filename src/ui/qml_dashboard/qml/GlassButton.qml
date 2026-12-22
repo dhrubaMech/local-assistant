@@ -9,8 +9,9 @@ Rectangle {
     property string tip
     property string icon
     property bool filled: false
+    property bool frosted: false
     property color tint: Theme.violet
-    property color textColor: filled ? Theme.accentInk : Theme.ink2
+    property color textColor: filled ? Theme.accentInk : frosted ? tint : Theme.ink2
     property real fontSize: 13
     property real iconSize: 18
     property bool bold: true
@@ -23,10 +24,22 @@ Rectangle {
     opacity: enabled ? 1 : 0.55
     color: filled
         ? (area.pressed ? Qt.darker(tint, 1.18) : area.containsMouse ? Qt.lighter(tint, 1.08) : tint)
-        : (area.pressed ? Theme.chipPressed : area.containsMouse ? Theme.chipHover : Theme.chip)
+        : frosted
+            ? (area.pressed ? Theme.chipPressed : area.containsMouse ? Theme.chipHover : Theme.panel)
+            : (area.pressed ? Theme.chipPressed : area.containsMouse ? Theme.chipHover : Theme.chip)
     border.width: 1
-    border.color: filled ? Qt.rgba(1, 1, 1, 0.22) : Theme.panelLine
+    border.color: filled ? Qt.rgba(1, 1, 1, 0.22) : frosted ? Theme.alpha(tint, 0.4) : Theme.panelLine
     Behavior on color { ColorAnimation { duration: 140 } }
+
+    Rectangle {
+        visible: btn.frosted && !btn.filled
+        anchors.fill: parent
+        radius: btn.radius
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Theme.sheen }
+            GradientStop { position: 0.45; color: "#00FFFFFF" }
+        }
+    }
 
     Row {
         id: row

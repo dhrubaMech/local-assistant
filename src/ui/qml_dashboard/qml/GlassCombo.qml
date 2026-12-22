@@ -32,10 +32,18 @@ ComboBox {
     }
     background: Rectangle {
         radius: Theme.s(9)
-        color: combo.pressed ? Theme.chipPressed : combo.hovered ? Theme.chipHover : Theme.chip
+        color: combo.pressed ? Theme.chipPressed : combo.hovered ? Theme.chipHover : Theme.panel
         border.width: 1
         border.color: combo.popup.visible ? Theme.alpha(combo.valueColor, 0.6) : Theme.panelLine
         Behavior on color { ColorAnimation { duration: 140 } }
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: Theme.sheen }
+                GradientStop { position: 0.45; color: "#00FFFFFF" }
+            }
+        }
     }
     delegate: ItemDelegate {
         id: option

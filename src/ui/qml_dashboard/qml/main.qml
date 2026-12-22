@@ -352,7 +352,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                Layout.horizontalStretchFactor: 13   // combos get more room than the buttons
+                Layout.horizontalStretchFactor: 18   // combos get more room than the buttons
                 spacing: Theme.s(8)
                 Text {
                     text: "LLM:"
@@ -371,35 +371,32 @@ ApplicationWindow {
             GlassButton {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                Layout.horizontalStretchFactor: 8
+                Layout.horizontalStretchFactor: 9
                 text: backend.llmRuntime
                 tip: "LLM runtime: click to switch between Ollama and OpenVINO"
-                filled: backend.llmRuntime === "OpenVINO"
-                tint: Theme.info
-                textColor: filled ? Theme.accentInk : Theme.ink
+                frosted: true
+                tint: backend.llmRuntime === "OpenVINO" ? Theme.info : Theme.ink2
                 onClicked: backend.toggleLlmBackend()
             }
             GlassButton {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                Layout.horizontalStretchFactor: 10
+                Layout.horizontalStretchFactor: 8
                 icon: "psychology"
-                text: backend.thinkEnabled ? "Think: ON" : "Think: OFF"
-                filled: backend.thinkEnabled
-                tint: Theme.success
-                textColor: backend.thinkEnabled ? Theme.accentInk : Theme.ink
+                text: "Think"
+                frosted: true
+                tint: backend.thinkEnabled ? Theme.success : Theme.danger
                 onClicked: backend.toggleThink()
             }
-            GlassButton {
+            GlassCombo {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                Layout.horizontalStretchFactor: 10
-                icon: "memory"
-                text: backend.llmDevicePref === "GPU" ? "LLM: GPU" : "LLM: CPU"
-                filled: backend.llmDevicePref === "GPU"
-                tint: Theme.info
-                textColor: backend.llmDevicePref === "GPU" ? Theme.accentInk : Theme.ink
-                onClicked: backend.toggleLlmDevice()
+                Layout.horizontalStretchFactor: 8
+                Layout.minimumWidth: 0
+                valueColor: Theme.info
+                model: backend.llmDevices
+                currentIndex: backend.llmDevices.indexOf(backend.llmDevicePref)
+                onActivated: function (index) { backend.setLlmDevice(textAt(index)) }
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -424,7 +421,7 @@ ApplicationWindow {
             GlassCombo {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                Layout.horizontalStretchFactor: 10
+                Layout.horizontalStretchFactor: 8
                 Layout.minimumWidth: 0
                 valueColor: Theme.info
                 model: backend.whisperDevices

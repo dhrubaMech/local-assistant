@@ -69,6 +69,7 @@ def _safe_filename(name: str) -> str:
 MEETING_EXIT_WAIT_S = 90  # how long closing the dashboard waits for a running meeting to save its minutes
 
 LLM_MODELS = ["qwen2.5:3b", "qwen3:4b", "qwen3:8b", "qwen3.5:9b"]
+LLM_DEVICES = ["CPU", "GPU"]
 WHISPER_MODELS = ["small", "medium", "large-v3-turbo"]
 WHISPER_DEVICES = ["CPU", "NPU", "GPU"]
 _NO_DUE = {"", "not specified", "none", "n/a", "null", "unknown", "-"}
@@ -183,6 +184,7 @@ class Backend(QObject):
         self._dark = os.getenv("DASHBOARD_THEME", "dark").strip().lower() != "light"
         self._think = os.getenv("LLM_THINK", "false").strip().lower() in ("1", "true", "yes", "on")
         self._llm_device_pref = os.getenv("LLM_DEVICE", "CPU").strip().upper()
+        self._llm_devices = _with_current(LLM_DEVICES, self._llm_device_pref)
         self._whisper_model = os.getenv("WHISPER_MODEL", "small")
         self._whisper_models = _with_current(WHISPER_MODELS, self._whisper_model)
         self._whisper_device = os.getenv("WHISPER_DEVICE", "CPU").strip().upper()
@@ -255,6 +257,7 @@ class Backend(QObject):
     llmRuntime = _ro(str, "_llm_runtime", settingsChanged)
     thinkEnabled = _ro(bool, "_think", settingsChanged)
     llmDevicePref = _ro(str, "_llm_device_pref", settingsChanged)
+    llmDevices = _ro("QVariantList", "_llm_devices", settingsChanged)
     whisperModel = _ro(str, "_whisper_model", settingsChanged)
     whisperModels = _ro("QVariantList", "_whisper_models", settingsChanged)
     whisperDevice = _ro(str, "_whisper_device", settingsChanged)
@@ -484,7 +487,13 @@ class Backend(QObject):
 
     @Slot()
     def toggleLlmDevice(self) -> None:
-        target = "CPU" if self._llm_device_pref == "GPU" else "GPU"
+        self.setLlmDevice("CPU" if self._llm_device_pref == "GPU" else "GPU")
+
+    @Slot(str)
+    def setLlmDevice(self, device: str) -> None:
+        target = (device or "").strip().upper()
+        if not target or target == self._llm_device_pref:
+            return
         self._set_env_var("LLM_DEVICE", target)
         self._update(self.settingsChanged, llm_device_pref=target)
         note = "" if target == "CPU" or self._llm_runtime == "OpenVINO" else " Ollama uses a GPU only if its build has a GPU backend for this iGPU."
