@@ -716,6 +716,10 @@ def cli_main() -> None:
         recorder = LiveMeetingRecorder(device_index=args.device, mic_index=args.mic, lecture=args.lecture)
         out_path = recorder.run_session(title_hint=args.title, sync_todos=args.sync_todos)
         print(f"\n[SUCCESS] {what} saved to: {out_path}")
+        if recorder.transcriber.failed_device:
+            # Notes are saved; skip cleanup, which can crash while freeing a pipeline on a lost NPU/GPU.
+            sys.stdout.flush()
+            os._exit(0)
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)

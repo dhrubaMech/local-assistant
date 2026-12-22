@@ -22,6 +22,8 @@ class LocalVoiceTranscriber:
         self._fw_model: Optional[WhisperModel] = None
         self._ov_pipe: Optional[object] = None
         self._loaded_key: Optional[tuple] = None
+        self.failed_device = ""  # NPU/GPU that broke mid-run; not used again until the app restarts
+        self._dead_pipe: Optional[object] = None  # kept alive: freeing a pipeline on a lost device can crash
         self._refresh_config()
 
     def _refresh_config(self) -> None:
@@ -33,7 +35,7 @@ class LocalVoiceTranscriber:
     def _get_backend(self) -> tuple[str, object]:
         """Return ('ov', WhisperPipeline) for NPU/GPU or ('fw', WhisperModel) for CPU."""
         self._refresh_config()
-        want_ov = self.device in ("NPU", "GPU")
+        want_ov = self.device in ("NPU", "GPU") and self.device != self.failed_device
         ov_dir = Path(f"./models/ov_whisper-{self.model_size}")
 
         if want_ov and ov_genai is not None and ov_dir.exists():
@@ -123,8 +125,16 @@ class LocalVoiceTranscriber:
 
         if backend == "ov":
             lang_token = f"<|{language}|>" if language else "<|en|>"
-            result = engine.generate(audio_16k.tolist(), language=lang_token, task="transcribe")
-            return str(result).strip()
+            try:
+                result = engine.generate(audio_16k.tolist(), language=lang_token, task="transcribe")
+                return str(result).strip()
+            except Exception as exc:
+                # e.g. ZE_RESULT_ERROR_DEVICE_LOST: the driver reset, so every later call on this pipeline fails too.
+                reason = str(exc).strip().split("\n")[-1]
+                print(f"[WARN] Whisper failed on {self.device} ({reason}). "
+                      "Continuing on CPU until the app restarts; this chunk is retried.")
+                self.failed_device, self._dead_pipe = self.device, engine
+                _, engine = self._get_backend()
 
         segments, _ = engine.transcribe(
             audio_16k,

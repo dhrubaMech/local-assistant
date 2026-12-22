@@ -965,6 +965,12 @@ class Backend(QObject):
             self._meeting_proc = None
             if proc.returncode == 0:  # a failed session wrote no notes, so there is nothing to rename
                 self._apply_meeting_file_name()
+            else:
+                self._log(
+                    f"[Meeting] Capture process ended with an error (exit code {proc.returncode}); no notes were written. "
+                    "Anything transcribed is in the newest live_transcript_*.txt under data/notes/<date>/. "
+                    "Rebuild with: make mom-from FILE=<that file> (add LECTURE=1 for lecture notes)", "err",
+                )
             self._update(self.toolsChanged, meeting="idle", meeting_paused=False, meeting_muted=False)
             took = fmt_secs(time.perf_counter() - getattr(self, "_meeting_started", time.perf_counter()))
             self._log(
