@@ -169,6 +169,35 @@ make bench-llm FILE=README.md LABEL=with-readme                         # long p
 - Each setting gets a warm-up run that is not counted. The table shows the median prompt speed, generation speed and model memory.
 - Results are appended to `data/benchmarks/llm_bench.csv`. `OLLAMA_FLASH_ATTENTION` and `OLLAMA_KV_CACHE_TYPE` are read when the Ollama server starts: set them in your shell before the benchmark and a restart by the script inherits them. Tag the run with a matching `LABEL`.
 
+### Experimental runtime benchmarks
+
+Both targets stop the dashboard/UI and Ollama first so RAM and iGPU memory are free, and use the same default prompt and `FILE=` handling as `bench-llm`.
+
+**Speculative decoding (`llama-server`):** compares baseline vs target + draft model and saves to `data/benchmarks/spec_bench.csv`. Accepts Ollama tags from `make download-llm` (resolved from `%USERPROFILE%\.ollama\models`) or `.gguf` file paths. Requires `llama-server.exe` on `PATH` (or `LLAMA_SERVER=<path>`).
+
+```powershell
+make bench-spec MODEL=qwen3:8b DRAFT=qwen3:4b BENCH_DEVICE=gpu LABEL=spec-gpu
+# Optional: BENCH_DEVICE=both | FILE=README.md | DRAFT_MAX=8 | RUNS=3
+```
+
+**OpenVINO GenAI (`openvino_genai`):** benchmarks an OpenVINO IR LLM directory on Intel `GPU`, `CPU`, or `NPU` and saves to `data/benchmarks/openvino_bench.csv`. Requires `pip install openvino-genai` and a local OpenVINO IR model directory (cannot read Ollama GGUF blobs).
+
+```powershell
+make download-llm-ov
+make bench-ov BENCH_DEVICE=GPU,CPU LABEL=ov-qwen3-8b
+```
+or
+```powershell
+make download-llm-ov OV_REPO=OpenVINO/Qwen3.5-9B-int4-ov
+make bench-ov OV_REPO=OpenVINO/Qwen3.5-9B-int4-ov BENCH_DEVICE=GPU,CPU LABEL=ov-qwen35-9b
+```
+Test long-prompt speed (like chat with README / MoM) and NPU on Qwen3-8B
+```powershell
+make bench-ov BENCH_DEVICE=GPU FILE=README.md LABEL=ov-8b-readme
+make bench-ov BENCH_DEVICE=NPU LABEL=ov-8b-npu
+```
+**Optional:** BENCH_DEVICE=GPU,CPU | FILE=README.md | RUNS=3
+
 ---
 
 ## Other workflows

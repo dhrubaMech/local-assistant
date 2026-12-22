@@ -26,15 +26,17 @@ else
     SYS_PYTHON := python3
 endif
 
-.PHONY: help setup download download-llm download-whisper download-whisper-ov download-all serve serve-gpu serve-cpu ps stop check dashboard dashboard-debug dashboard-new dashboard-new-debug stop-dashboard widget todo todos rephrase jira voice-note voice-todo devices meeting mom-from ask chat bench-llm clean
+.PHONY: help setup setup-llamacpp download download-llm download-llm-ov download-whisper download-whisper-ov download-all serve serve-gpu serve-cpu ps stop check dashboard dashboard-debug dashboard-new dashboard-new-debug stop-dashboard widget todo todos rephrase jira voice-note voice-todo devices meeting mom-from ask chat bench-llm bench-spec bench-ov clean
 
 
 help:
 	@echo Available targets:
 	@echo   --- Setup and Models ---
 	@echo   make setup            - Create Python virtual environment and install dependencies
+	@echo   make setup-llamacpp   - Download llama.cpp Windows Vulkan binaries into tools/llama.cpp
 	@echo   make download         - Pull active .env LLM and Whisper models
 	@echo   make download-llm     - Pull all dashboard LLMs (qwen3:4b, qwen3:8b, qwen3.5:9b, qwen2.5:3b)
+	@echo   make download-llm-ov  - Install openvino-genai and download OpenVINO IR LLM into models/ov_llm/ (OV_REPO=...)
 	@echo   make download-whisper - Cache all Whisper models (small, medium, large-v3-turbo)
 	@echo   make download-all     - Download all LLM and Whisper models in one go
 	@echo   make serve            - Start or verify the local Ollama server
@@ -54,6 +56,8 @@ help:
 	@echo   make meeting          - Start live call capture and generate Minutes of Meeting (MoM)
 	@echo   make mom-from         - Rebuild MoM from FILE=live_transcript.txt (TITLE="..." TODO=1, or LECTURE=1 for study notes)
 	@echo   make bench-llm        - Benchmark the LLM speed/memory (BENCH_DEVICE=cpu/gpu/both LABEL=name THREADS=default,4,8 RUNS=3 FILE=...)
+	@echo   make bench-spec       - Benchmark speculative decoding via llama-server (MODEL=target.gguf DRAFT=draft.gguf BENCH_DEVICE=gpu/cpu/both)
+	@echo   make bench-ov         - Benchmark OpenVINO GenAI LLM (MODEL=models/ov-dir BENCH_DEVICE=GPU/CPU/NPU)
 	@echo   make clean            - Remove virtual environment
 
 # 1. Build virtual environment and install packages
@@ -208,6 +212,33 @@ chat:
 #           make bench-llm FILE=README.md LABEL=with-readme
 bench-llm:
 	@$(PYTHON) -m src.core.bench_llm $(if $(LABEL),--label "$(LABEL)",) $(if $(THREADS),--threads $(THREADS),) $(if $(RUNS),--runs $(RUNS),) $(if $(FILE),--file "$(FILE)",) $(if $(BENCH_MODEL),--model $(BENCH_MODEL),) $(if $(BENCH_DEVICE),--device $(BENCH_DEVICE),) $(if $(BENCH_NO_RESTART),--no-restart,) $(if $(BENCH_KEEP_MODE),--keep-mode,)
+
+# --- Download llama.cpp Windows Vulkan binaries into tools/llama.cpp (skipped if already present) ---
+setup-llamacpp:
+	@powershell -NoProfile -Command "if (Test-Path 'tools\llama.cpp\llama-server.exe') { Write-Host '[OK] llama-server.exe already present in tools\llama.cpp'; exit 0 }; New-Item -ItemType Directory -Force -Path 'tools\llama.cpp' | Out-Null; Write-Host '[1/2] Fetching latest llama.cpp Windows Vulkan release...'; $$rels = Invoke-RestMethod 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5'; $$asset = ($$rels | ForEach-Object { $$_.assets }) | Where-Object { $$_.name -like '*bin-win-vulkan-x64.zip' } | Select-Object -First 1; if (-not $$asset) { Write-Error 'No Windows Vulkan x64 zip found in recent releases.'; exit 1 }; $$zip = 'tools\llama.cpp.zip'; Write-Host ('[2/2] Downloading ' + $$asset.name + '...'); Invoke-WebRequest -Uri $$asset.browser_download_url -OutFile $$zip; Expand-Archive -Path $$zip -DestinationPath 'tools\llama.cpp' -Force; Remove-Item $$zip -Force; Write-Host '[OK] Installed to tools\llama.cpp\llama-server.exe'"
+
+# --- Benchmark speculative decoding (llama-server): installs llama.cpp if needed, closes dashboard & Ollama first ---
+# Accepts Ollama tags (from `make download-llm`) or .gguf file paths.
+# Example: make bench-spec MODEL=qwen3:8b DRAFT=qwen3:4b BENCH_DEVICE=gpu LABEL=spec-gpu
+bench-spec: setup-llamacpp stop
+	@$(PYTHON) -m src.core.bench_spec $(if $(MODEL),--model "$(MODEL)",) $(if $(DRAFT),--draft "$(DRAFT)",) $(if $(LLAMA_SERVER),--server "$(LLAMA_SERVER)",) $(if $(BENCH_DEVICE),--device $(BENCH_DEVICE),) $(if $(GPU_LAYERS),--gpu-layers $(GPU_LAYERS),) $(if $(DRAFT_MAX),--draft-max $(DRAFT_MAX),) $(if $(RUNS),--runs $(RUNS),) $(if $(FILE),--file "$(FILE)",) $(if $(LABEL),--label "$(LABEL)",)
+
+# --- Download OpenVINO GenAI LLM (IR format) into models/ov_llm/ ---
+# Override repo if needed: make download-llm-ov OV_REPO=OpenVINO/Qwen3-4B-int4-ov
+OV_REPO ?= OpenVINO/Qwen3-8B-int4-cw-ov
+OV_DIR  := models/ov_llm/$(notdir $(OV_REPO))
+
+download-llm-ov:
+	@echo [1/2] Ensuring openvino-genai and huggingface_hub are installed...
+	@$(PYTHON) -c "import openvino_genai, huggingface_hub" 2>nul || $(PIP) install -q openvino-genai huggingface_hub
+	@echo [2/2] Downloading $(OV_REPO) into $(OV_DIR)...
+	@$(PYTHON) -c "from huggingface_hub import snapshot_download; snapshot_download('$(OV_REPO)', local_dir='$(OV_DIR)')"
+	@echo [OK] OpenVINO LLM ready at $(OV_DIR)
+
+# --- Benchmark OpenVINO GenAI LLM (GPU/CPU/NPU): closes dashboard & Ollama first ---
+# Example: make bench-ov BENCH_DEVICE=GPU,CPU LABEL=ov-8b
+bench-ov: stop
+	@$(PYTHON) -m src.core.bench_openvino --model "$(or $(MODEL),$(OV_DIR))" $(if $(BENCH_DEVICE),--device $(BENCH_DEVICE),) $(if $(RUNS),--runs $(RUNS),) $(if $(FILE),--file "$(FILE)",) $(if $(LABEL),--label "$(LABEL)",)
 
 
 

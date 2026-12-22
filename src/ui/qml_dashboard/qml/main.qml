@@ -505,7 +505,7 @@ ApplicationWindow {
                         }
                         Item { Layout.fillWidth: true }
                         GlassButton {
-                            implicitHeight: Theme.s(30)
+                            implicitHeight: Theme.s(22)
                             Layout.alignment: Qt.AlignRight
                             text: backend.hideCompleted ? "Show Done" : "Hide Done"
                             fontSize: 12
@@ -1005,13 +1005,16 @@ ApplicationWindow {
                                                 font.pixelSize: Theme.s(12)
                                                 font.weight: Font.Bold
                                             }
-                                            Text {
+                                            TextEdit {
                                                 width: parent.width
                                                 text: model.body
-                                                wrapMode: Text.Wrap
+                                                readOnly: true
+                                                selectByMouse: true
+                                                wrapMode: TextEdit.Wrap
                                                 color: model.role === "error" ? Theme.danger : Theme.ink
+                                                selectionColor: Theme.alpha(Theme.accent, 0.35)
+                                                selectedTextColor: Theme.ink
                                                 font.pixelSize: Theme.s(13)
-                                                lineHeight: 1.1
                                             }
                                         }
                                         IconButton {
