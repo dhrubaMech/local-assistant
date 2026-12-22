@@ -98,8 +98,8 @@ def _with_current(options: List[str], current: str) -> List[str]:
 
 
 def model_label(tag: str) -> str:
-    """Display name for a model: 'qwen3.5:9b' -> 'QWEN 3.5 9B', 'Qwen3-8B-int4-ov' -> 'QWEN 3 8B INT4'. Only for showing."""
-    raw = (tag or "").strip().removesuffix("-ov")
+    """Display name for a model: 'qwen3.5:9b' -> 'QWEN 3.5 9B', 'Qwen3-8B-int4-cw-ov' -> 'QWEN 3 8B'. Only for showing."""
+    raw = re.sub(r"-(?:int\d+|fp\d+|nf\d+|cw|awq|gptq|ov)\b", "", (tag or "").strip(), flags=re.IGNORECASE)
     if not raw:
         return ""
     base, _, size = raw.partition(":")

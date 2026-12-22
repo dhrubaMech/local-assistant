@@ -10,7 +10,7 @@ Glass {
     readonly property color tone: !available ? Theme.ink4
         : value >= 90 ? Theme.danger : value >= 70 ? Theme.amber : Theme.accent
 
-    implicitHeight: Theme.s(46)
+    implicitHeight: Theme.s(40)
     radius: Theme.s(12)
 
     Row {

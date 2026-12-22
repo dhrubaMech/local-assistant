@@ -7,7 +7,7 @@ ComboBox {
     property color valueColor: Theme.ink
     property real fontSize: 13
 
-    implicitHeight: Theme.s(36)
+    implicitHeight: Theme.s(30)
     implicitWidth: Theme.s(150)
     leftPadding: Theme.s(12)
     rightPadding: Theme.s(34)

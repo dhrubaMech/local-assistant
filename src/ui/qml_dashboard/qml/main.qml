@@ -346,13 +346,13 @@ ApplicationWindow {
             // Same margins and spacing as the meter row below, so the four columns line up with CPU / RAM / GPU / NPU.
             Layout.leftMargin: Theme.s(16)
             Layout.rightMargin: Theme.s(16)
-            Layout.topMargin: Theme.s(14)
-            spacing: Theme.s(12)
+            Layout.topMargin: Theme.s(10)
+            spacing: Theme.s(9)
 
             RowLayout {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                Layout.horizontalStretchFactor: 18   // combos get more room than the buttons
+                Layout.horizontalStretchFactor: 15   // combos get more room than the buttons
                 spacing: Theme.s(8)
                 Text {
                     text: "LLM:"
@@ -371,7 +371,7 @@ ApplicationWindow {
             GlassButton {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                Layout.horizontalStretchFactor: 9
+                Layout.horizontalStretchFactor: 12
                 text: backend.llmRuntime
                 tip: "LLM runtime: click to switch between Ollama and OpenVINO"
                 frosted: true
@@ -391,7 +391,7 @@ ApplicationWindow {
             GlassCombo {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                Layout.horizontalStretchFactor: 8
+                Layout.horizontalStretchFactor: 9
                 Layout.minimumWidth: 0
                 valueColor: Theme.info
                 model: backend.llmDevices
@@ -401,7 +401,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                Layout.horizontalStretchFactor: 15
+                Layout.horizontalStretchFactor: 17
                 spacing: Theme.s(8)
                 Text {
                     text: "Whisper:"
@@ -421,7 +421,7 @@ ApplicationWindow {
             GlassCombo {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                Layout.horizontalStretchFactor: 8
+                Layout.horizontalStretchFactor: 9
                 Layout.minimumWidth: 0
                 valueColor: Theme.info
                 model: backend.whisperDevices
@@ -435,7 +435,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.s(16)
             Layout.rightMargin: Theme.s(16)
-            Layout.topMargin: Theme.s(14)
+            Layout.topMargin: Theme.s(10)
             spacing: Theme.s(12)
             MetricCard {
                 Layout.fillWidth: true

@@ -18,7 +18,7 @@ Rectangle {
     property bool pill: false
     signal clicked()
 
-    implicitHeight: Theme.s(36)
+    implicitHeight: Theme.s(30)
     implicitWidth: row.implicitWidth + Theme.s(text !== "" ? 28 : 18)
     radius: pill ? height / 2 : Theme.s(9)
     opacity: enabled ? 1 : 0.55
