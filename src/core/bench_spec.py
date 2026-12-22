@@ -45,7 +45,7 @@ def _stop_background() -> None:
     ps = (
         "Stop-Process -Name 'ollama*','llama-server' -Force -ErrorAction SilentlyContinue; "
         "Get-CimInstance Win32_Process | Where-Object { "
-        "$_.CommandLine -match 'src\\.ui\\.(todo_widget|dashboard|qml_dashboard)|src\\.workflows\\.meeting_mom' "
+        "$_.CommandLine -match 'src\\.ui\\.(todo_widget|dashboard|qml_dashboard)|src\\.workflows\\.meeting_mom|src\\.core\\.ov_server' "
         "} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=False, capture_output=True)

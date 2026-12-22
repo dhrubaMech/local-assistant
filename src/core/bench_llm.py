@@ -298,6 +298,9 @@ def _bench_device(
 
 def run_benchmark(args: argparse.Namespace) -> int:
     client = LocalLLMClient()
+    if client.backend == "openvino":
+        print("[ERROR] bench-llm measures Ollama. Set LLM_BACKEND=ollama, or use 'make bench-ov'.", file=sys.stderr)
+        return 1
     model = args.model or client.model
     if args.device == "both":
         devices = [False, True]

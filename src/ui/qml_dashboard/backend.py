@@ -22,7 +22,7 @@ from PySide6.QtCore import Property, QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFileDialog
 
-from src.core.llm_client import LocalLLMClient
+from src.core.llm_client import LocalLLMClient, ov_models
 from src.ui.qml_dashboard.accelerators import AcceleratorMonitor
 from src.workflows.excel_to_jira import process_sheet
 from src.workflows.rephraser import TONE_PROMPTS
@@ -97,14 +97,15 @@ def _with_current(options: List[str], current: str) -> List[str]:
 
 
 def model_label(tag: str) -> str:
-    """Display name for an Ollama tag: 'qwen3.5:9b' -> 'QWEN 3.5 9B'. Only for showing; Ollama always gets the tag."""
-    raw = (tag or "").strip()
+    """Display name for a model: 'qwen3.5:9b' -> 'QWEN 3.5 9B', 'Qwen3-8B-int4-ov' -> 'QWEN 3 8B INT4'. Only for showing."""
+    raw = (tag or "").strip().removesuffix("-ov")
     if not raw:
         return ""
     base, _, size = raw.partition(":")
-    match = re.match(r"([A-Za-z]+)([\d.]*)", base)
+    match = re.match(r"([A-Za-z]+)([\d.]*)(.*)", base)
     if match:
-        parts = [match.group(1).upper()] + ([match.group(2)] if match.group(2) else [])
+        rest = match.group(3).replace("-", " ").strip().upper()
+        parts = [p for p in (match.group(1).upper(), match.group(2), rest) if p]
     else:
         parts = [base.upper()]
     if size and size.lower() != "latest":
@@ -175,8 +176,10 @@ class Backend(QObject):
         self._status_text = "Checking…"
         self._status_level = "checking"
 
-        self._llm_model = os.getenv("LLM_MODEL", "qwen3:4b")
-        self._llm_models = _with_current(LLM_MODELS, self._llm_model)
+        client = LocalLLMClient()
+        self._llm_runtime = client.runtime
+        self._llm_model = client.model
+        self._llm_models = self._models_of(client)
         self._dark = os.getenv("DASHBOARD_THEME", "dark").strip().lower() != "light"
         self._think = os.getenv("LLM_THINK", "false").strip().lower() in ("1", "true", "yes", "on")
         self._llm_device_pref = os.getenv("LLM_DEVICE", "CPU").strip().upper()
@@ -249,6 +252,7 @@ class Backend(QObject):
     llmModels = _ro("QVariantList", "_llm_models", settingsChanged)
     # Display names for the same list, in the same order (the combo shows these, the app uses llmModels).
     llmLabels = Property("QVariantList", lambda self: [model_label(m) for m in self._llm_models], notify=settingsChanged)
+    llmRuntime = _ro(str, "_llm_runtime", settingsChanged)
     thinkEnabled = _ro(bool, "_think", settingsChanged)
     llmDevicePref = _ro(str, "_llm_device_pref", settingsChanged)
     whisperModel = _ro(str, "_whisper_model", settingsChanged)
@@ -348,7 +352,7 @@ class Backend(QObject):
 
     # --- Timing reports ---
     def _llm_device(self, model: str = "") -> str:
-        """Where Ollama is running the given model (default: the main one) right now: GPU, CPU, or a split."""
+        """Where the LLM runtime is running the given model (default: the main one) right now: GPU, CPU, or a split."""
         model = model or self._llm_model
         try:
             base = LocalLLMClient().base_url
@@ -371,7 +375,7 @@ class Backend(QObject):
             model = LocalLLMClient(task=task).model if task else self._llm_model
         except Exception:
             model = self._llm_model
-        self._log(f"[{tag}] {what} in {fmt_secs(elapsed)} on {self._llm_device(model)} (LLM {model_label(model)} via Ollama)", "dim")
+        self._log(f"[{tag}] {what} in {fmt_secs(elapsed)} on {self._llm_device(model)} (LLM {model_label(model)} via {self._llm_runtime})", "dim")
 
     def _transcribe(self, tag: str, audio: np.ndarray) -> str:
         """Transcribe on the current Whisper device and report how long it took and where it ran."""
@@ -409,7 +413,7 @@ class Backend(QObject):
                 alive, model = client.is_alive(), client.model
             except Exception:
                 alive, model = False, "unknown"
-            text = f"Ollama ({model_label(model)})" if alive else "Ollama Offline"
+            text = f"{self._llm_runtime} ({model_label(model)})" if alive else f"{self._llm_runtime} Offline"
             level = "online" if alive else "offline"
             self._post(lambda: self._update(self.statusChanged, status_text=text, status_level=level))
 
@@ -447,9 +451,28 @@ class Backend(QObject):
     def setLlmModel(self, model: str) -> None:
         if not model or model == self._llm_model:
             return
-        self._set_env_var("LLM_MODEL", model)
+        self._set_env_var("OV_LLM_MODEL" if self._llm_runtime == "OpenVINO" else "LLM_MODEL", model)
         self._update(self.settingsChanged, llm_model=model)
         self._log(f"[Model] Switched active LLM to '{model}'.", "ok")
+        self.checkOllama()
+
+    @staticmethod
+    def _models_of(client: LocalLLMClient) -> List[str]:
+        return ov_models() if client.backend == "openvino" else _with_current(LLM_MODELS, client.model)
+
+    @Slot()
+    def toggleLlmBackend(self) -> None:
+        old = LocalLLMClient()
+        target = "ollama" if old.backend == "openvino" else "openvino"
+        if target == "openvino" and not ov_models():
+            self._notice("OpenVINO", "No OpenVINO model found in models/ov_llm. Run 'make download-llm-ov' first.")
+            return
+        self._set_env_var("LLM_BACKEND", target)
+        client = LocalLLMClient()
+        self._update(self.settingsChanged, llm_runtime=client.runtime, llm_model=client.model,
+                     llm_models=self._models_of(client))
+        self._log(f"[LLM] Runtime set to {client.runtime} ({model_label(client.model)}).", "ok")
+        self._spawn(old.unload)  # both runtimes' models do not fit in memory together
         self.checkOllama()
 
     @Slot()
@@ -464,7 +487,7 @@ class Backend(QObject):
         target = "CPU" if self._llm_device_pref == "GPU" else "GPU"
         self._set_env_var("LLM_DEVICE", target)
         self._update(self.settingsChanged, llm_device_pref=target)
-        note = "" if target == "CPU" else " Ollama uses a GPU only if its build has a GPU backend for this iGPU."
+        note = "" if target == "CPU" or self._llm_runtime == "OpenVINO" else " Ollama uses a GPU only if its build has a GPU backend for this iGPU."
         self._log(f"[LLM] Device set to {target}.{note}", "ok")
 
     @Slot(str)

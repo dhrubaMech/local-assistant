@@ -152,6 +152,22 @@ Big models are slow on this CPU, so short jobs use a smaller one. Only language 
 
 ---
 
+## Ollama or OpenVINO
+
+The runtime button next to the LLM dropdown switches between Ollama and OpenVINO GenAI (`LLM_BACKEND` in `.env`, so the CLI and meetings follow it too).
+
+```powershell
+make download-llm-ov                                        # Qwen3-8B
+make download-llm-ov OV_REPO=OpenVINO/Qwen3.5-9B-int4-ov    # another model
+```
+
+- With OpenVINO, the dropdown lists the folders in `models/ov_llm`. Restart the dashboard or press the runtime button twice after a download.
+- The OpenVINO server (`src/core/ov_server.py`, port 11435) starts by itself and logs to `ov_server.log`. It loads the model on the first request and exits after 5 idle minutes to free memory, so the next request loads it again.
+- One OpenVINO model does every job; the fast-model routing above is Ollama only.
+- Compiled models are cached in `models/ov_cache`, which takes extra disk space. It is safe to delete.
+
+---
+
 ## Benchmark the LLM
 
 Compare Ollama settings with numbers (tokens per second and model memory) instead of by feel:
@@ -260,6 +276,8 @@ make meeting TITLE="Sprint Sync"
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
+| `LLM_BACKEND` | `ollama` | `ollama` or `openvino`. The dashboard runtime button writes this |
+| `OV_LLM_MODEL` | *(first found)* | Active OpenVINO model: a folder name in `models/ov_llm` |
 | `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama server |
 | `LLM_MODEL` | `qwen3:4b` | Main model tag (chat, meeting minutes). Use a colon, for example `qwen3.5:9b` |
 | `LLM_MODEL_FAST` | *(auto)* | Smaller model for short jobs (see below). Empty = `qwen3:4b` when the main model is 7B or larger. `main` turns it off |

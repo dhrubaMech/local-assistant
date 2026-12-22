@@ -139,7 +139,7 @@ ps:
 # Stop Ollama server and any running Local Assistant UI windows
 stop:
 	@echo Stopping Ollama server and Local Assistant UI processes...
-	@powershell -NoProfile -Command "Stop-Process -Name 'ollama*' -Force -ErrorAction SilentlyContinue; Get-CimInstance Win32_Process | Where-Object { $$_.CommandLine -match 'src\.ui\.(todo_widget|dashboard|qml_dashboard)' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"
+	@powershell -NoProfile -Command "Stop-Process -Name 'ollama*' -Force -ErrorAction SilentlyContinue; Get-CimInstance Win32_Process | Where-Object { $$_.CommandLine -match 'src\.ui\.(todo_widget|dashboard|qml_dashboard)|src\.core\.ov_server' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"
 	@echo [OK] All background servers and widgets stopped.
 
 # 4. Health check: verify environment, dependencies, weights, and LLM connection

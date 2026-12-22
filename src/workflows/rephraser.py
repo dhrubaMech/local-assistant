@@ -27,7 +27,7 @@ TONE_PROMPTS = {
 def rephrase_text(text: str, tone: str = "professional") -> str:
     client = LocalLLMClient(task="rephrase")
     if not client.is_alive():
-        raise RuntimeError(f"Ollama server is not reachable at {client.base_url}. Run 'make serve' first.")
+        raise RuntimeError(client.offline_message())
 
     # Prefer the robust rewriter (tagged output, validation, retry) that the dashboard uses.
     try:

@@ -1,13 +1,59 @@
 import json
 import os
 import re
+import socket
+import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 import requests
 from dotenv import load_dotenv
 
 load_dotenv()
+
+# --- Which runtime answers: LLM_BACKEND=ollama (default) or openvino ---
+# OpenVINO models are the folders in models/ov_llm (make download-llm-ov); OV_LLM_MODEL names the active one.
+# src/core/ov_server.py serves them with Ollama's API, so callers only see a different base_url and model.
+ROOT = Path(__file__).resolve().parents[2]
+OV_MODELS_DIR = ROOT / "models" / "ov_llm"
+OV_PORT = 11435
+
+
+def ov_models() -> List[str]:
+    """Folder names of the downloaded OpenVINO LLMs."""
+    found = {p.parent.name for name in ("openvino_model.xml", "openvino_language_model.xml")
+             for p in OV_MODELS_DIR.glob(f"*/{name}")}
+    return sorted(found)
+
+
+def _ov_listening() -> bool:
+    # A plain connect, not a request: it still succeeds while the server is busy loading a model.
+    try:
+        socket.create_connection(("127.0.0.1", OV_PORT), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+def _ensure_ov_server() -> bool:
+    """Start the shared OpenVINO server if it is not running (it loads the model on the first request)."""
+    if _ov_listening():
+        return True
+    with open(ROOT / "ov_server.log", "a", encoding="utf-8") as log:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "src.core.ov_server"], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+    for _ in range(40):
+        if _ov_listening():
+            return True
+        if proc.poll() is not None:
+            break
+        time.sleep(0.5)
+    return _ov_listening()
+
 
 # --- Which model runs which job ---
 # Short, structured jobs use a smaller "fast" model; long or open-ended jobs (chat, meeting minutes) keep the main
@@ -67,6 +113,11 @@ class LocalLLMClient:
         return names
 
     def _pick_model(self) -> str:
+        if self.backend == "openvino":
+            # One model for every job: swapping OpenVINO models costs a slow reload.
+            models = ov_models()
+            wanted = os.getenv("OV_LLM_MODEL", "").strip()
+            return wanted if wanted in models else (models[0] if models else "")
         main = os.getenv("LLM_MODEL", "qwen3:4b").strip() or "qwen3:4b"
         task = (self.task or "").strip().lower()
         if not task:
@@ -100,7 +151,12 @@ class LocalLLMClient:
     def _refresh_config(self) -> None:
         """Reload .env so live model & think switches apply immediately without restarting widgets."""
         load_dotenv(override=True)
-        self.base_url = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+        self.backend = "openvino" if os.getenv("LLM_BACKEND", "").strip().lower() == "openvino" else "ollama"
+        self.runtime = "OpenVINO" if self.backend == "openvino" else "Ollama"  # for messages
+        if self.backend == "openvino":
+            self.base_url = f"http://127.0.0.1:{OV_PORT}"
+        else:
+            self.base_url = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
         self.model = self._pick_model()
         self.num_ctx = int(os.getenv("LLM_CONTEXT_WINDOW", "4096"))
         self.think = os.getenv("LLM_THINK", "false").strip().lower() in ("1", "true", "yes", "on")
@@ -112,11 +168,28 @@ class LocalLLMClient:
 
     def is_alive(self) -> bool:
         self._refresh_config()
+        if self.backend == "openvino":
+            return bool(self.model) and _ensure_ov_server()
         try:
             resp = requests.get(f"{self.base_url}/api/tags", timeout=3)
             return resp.status_code == 200
         except requests.RequestException:
             return False
+
+    def offline_message(self) -> str:
+        if self.backend != "openvino":
+            return f"Ollama server is not reachable at {self.base_url}. Run 'make serve' first."
+        if not self.model:
+            return f"No OpenVINO model in {OV_MODELS_DIR}. Run 'make download-llm-ov' first."
+        return "The OpenVINO server did not start. See ov_server.log."
+
+    def unload(self) -> None:
+        """Free the memory held by this runtime's loaded models (waits for a running answer to finish)."""
+        try:
+            for entry in requests.get(f"{self.base_url}/api/ps", timeout=5).json().get("models", []):
+                requests.post(f"{self.base_url}/api/generate", json={"model": entry["name"], "keep_alive": 0}, timeout=300)
+        except requests.RequestException:
+            pass  # not running, so nothing is loaded
 
     def _apply_think_directive(self, prompt: str, think: bool) -> str:
         """Append /no_think for Qwen3 models when thinking is OFF."""
@@ -134,6 +207,8 @@ class LocalLLMClient:
         parts: List[str] = []
         thinking_chars = 0
         self.last_run = ""  # how the last answer ended, for error messages
+        if self.base_url.endswith(f":{OV_PORT}"):
+            _ensure_ov_server()  # it may have exited while idle, e.g. during a long meeting
         with requests.post(
             f"{self.base_url}/api/generate", json={**payload, "stream": True}, stream=True, timeout=(10, timeout_s)
         ) as resp:
@@ -230,7 +305,7 @@ class LocalLLMClient:
 if __name__ == "__main__":
     client = LocalLLMClient()
     if not client.is_alive():
-        print(f"[ERROR] Ollama is not reachable at {client.base_url}. Run 'make serve' first.")
+        print(f"[ERROR] {client.offline_message()}")
         exit(1)
 
     print(f"Connected to {client.base_url} using model '{client.model}' (think={client.think})...")

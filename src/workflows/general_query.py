@@ -184,9 +184,7 @@ class LocalChatSession:
         """
         self.client._refresh_config()
         if not self.client.is_alive():
-            raise RuntimeError(
-                f"Ollama server is not reachable at {self.client.base_url}. Run 'make serve' first."
-            )
+            raise RuntimeError(self.client.offline_message())
 
         full_prompt = user_prompt.strip()
         if context_text and context_text.strip():

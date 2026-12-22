@@ -258,7 +258,7 @@ def add_tasks_from_prompt(prompt_text: str, created_date: str | None = None) -> 
     """Extract one or more actionable tasks from natural language using the local LLM."""
     client = LocalLLMClient(task="todo")
     if not client.is_alive():
-        raise RuntimeError(f"Ollama server is not reachable at {client.base_url}. Run 'make serve' first.")
+        raise RuntimeError(client.offline_message())
 
     system_prompt = (
         "You extract structured to-do tasks from natural language. "

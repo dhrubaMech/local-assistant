@@ -94,7 +94,8 @@ def rephrase_text(text: str, tone: str = "professional") -> str:
         raise ValueError("Nothing to rephrase.")
     style = str(TONE_PROMPTS.get(tone, tone)).strip()
     client = LocalLLMClient(task="rephrase")
-    client._refresh_config()
+    if not client.is_alive():
+        raise RuntimeError(client.offline_message())
     system = _system_for(tone)
     user = f"Style: {style}\n\n<input>\n{source}\n</input>"
     model = client.model.lower()

@@ -46,7 +46,7 @@ def _slugify(text: str) -> str:
 def create_voice_note(sync_todos: bool = False) -> Path:
     client = LocalLLMClient(task="voice_note")
     if not client.is_alive():
-        raise RuntimeError(f"Ollama server is not reachable at {client.base_url}. Run 'make serve' first.")
+        raise RuntimeError(client.offline_message())
 
     transcriber = LocalVoiceTranscriber()
     transcript = transcriber.record_and_transcribe()

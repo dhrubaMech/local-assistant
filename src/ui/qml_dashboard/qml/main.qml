@@ -371,6 +371,17 @@ ApplicationWindow {
             GlassButton {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
+                Layout.horizontalStretchFactor: 8
+                text: backend.llmRuntime
+                tip: "LLM runtime: click to switch between Ollama and OpenVINO"
+                filled: backend.llmRuntime === "OpenVINO"
+                tint: Theme.info
+                textColor: filled ? Theme.accentInk : Theme.ink
+                onClicked: backend.toggleLlmBackend()
+            }
+            GlassButton {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
                 Layout.horizontalStretchFactor: 10
                 icon: "psychology"
                 text: backend.thinkEnabled ? "Think: ON" : "Think: OFF"

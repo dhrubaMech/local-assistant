@@ -73,7 +73,7 @@ def process_sheet(input_path: str, output_dir: str) -> Path:
 
     client = LocalLLMClient(task="jira")
     if not client.is_alive():
-        raise RuntimeError(f"Ollama server is not reachable at {client.base_url}. Run 'make serve' first.")
+        raise RuntimeError(client.offline_message())
 
     df = load_table(src_file)
     if df.empty:

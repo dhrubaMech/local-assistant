@@ -515,7 +515,7 @@ class LiveMeetingRecorder:
     def run_session(self, title_hint: str = "", sync_todos: bool = False) -> Path:
         client = LocalLLMClient(task="lecture" if self.lecture else "meeting")
         if not client.is_alive():
-            raise RuntimeError(f"Ollama server is not reachable at {client.base_url}. Run 'make serve' first.")
+            raise RuntimeError(client.offline_message())
 
         # Pre-load Whisper (CPU or OpenVINO NPU/GPU) before starting live streams
         self.transcriber._get_backend()
@@ -667,7 +667,7 @@ def generate_mom_from_transcript(
 ) -> Path:
     client = LocalLLMClient(task="lecture" if lecture else "meeting")
     if not client.is_alive():
-        raise RuntimeError(f"Ollama server is not reachable at {client.base_url}. Run 'make serve' first.")
+        raise RuntimeError(client.offline_message())
 
     now = datetime.now()
     notes_dir = _day_dir(now)
