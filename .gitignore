@@ -25,6 +25,7 @@ dash_error.log
 *.corrupt-*.json
 *.png
 *.svg
+docs/
 
 # Editor and OS files
 .vscode/
