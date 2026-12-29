@@ -144,6 +144,7 @@ def main() -> int:
 
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("backend", backend)
+    engine.rootContext().setContextProperty("codeChat", backend.codeChat)
     engine.load(QUrl.fromLocalFile(str(QML_DIR / "main.qml")))
     if not engine.rootObjects():
         print("QML failed to load; see the [Qt] messages above.", file=sys.stderr, flush=True)

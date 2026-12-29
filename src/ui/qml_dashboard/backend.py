@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QFileDialog
 
 from src.core.llm_client import LocalLLMClient, ov_models
 from src.ui.qml_dashboard.accelerators import AcceleratorMonitor
+from src.ui.qml_dashboard.code_chat import CodeChatBackend
 from src.workflows.excel_to_jira import process_sheet
 from src.workflows.rephraser import TONE_PROMPTS
 from src.ui.qml_dashboard.rephrase import rephrase_text
@@ -229,6 +230,7 @@ class Backend(QObject):
         self._chat_context_name = ""
         self._chat_history: list = []
         self._chat_id = ""
+        self.codeChat = CodeChatBackend(self)  # Code Chat: separate session, history and signals
         self._chat_streaming = False  # True once the first streamed piece of the current answer is on screen
 
         self._transcriber = None

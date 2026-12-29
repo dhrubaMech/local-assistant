@@ -56,7 +56,7 @@ local-assistant/
 - [ ] **Stage 7: Code Chat** — a separate coding card next to General Chat in `dashboard-new`. Rule for every substage: General Chat must still ask, stream, attach, and reopen history as before.
   - [x] **7.1 Model check** — `qwen3.5:9b` (and `ornith-1.5:9b`) passed: coding PASS, 12/12 tool calls, 100% GPU. 8K: 66.6/5.2 tok/s, 5.4 GB; 16K: 64.8/5.1 tok/s, 5.6 GB. **Chosen context: 16384.**
   - [x] **7.2 Code session** — own coding prompt, `LLM_MODEL_CODE` and context setting, history in `data/code_chats`. *Done when:* a code chat saves and reopens without appearing in General Chat history.
-  - [ ] **7.3 Code Chat card** — new tab with streaming, history, file attach, code blocks with Copy. Discussion only, no file access. *Done when:* both chats work in the same run without mixing messages.
+  - [x] **7.3 Code Chat card** — new tab with streaming, history, file attach, code blocks with Copy. Discussion only, no file access. *Done when:* both chats work in the same run without mixing messages.
   - [ ] **7.4 Project folder, read-only** — pick a folder; the model can list, search and read files inside it, with a step limit and a Stop button. *Done when:* it answers from real files, and paths outside the folder and secrets such as `.env` are refused.
   - [ ] **7.5 Create and edit with approval** — every write shows a diff with Approve / Reject, and a backup is kept for Undo. *Done when:* Reject changes nothing, Approve writes exactly the diff shown, and Undo restores the file.
   - [ ] **7.6 Tests and docs** — tests for path safety, edit/undo and the step limit; README usage section.

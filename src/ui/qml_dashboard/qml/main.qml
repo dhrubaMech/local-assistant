@@ -19,15 +19,17 @@ ApplicationWindow {
     readonly property real tint: !backend.glassEnabled ? 1 : (backend.blurActive ? 0.74 : 0.9)
     property int tool: 0
     readonly property var tools: [
-        { name: "Rephraser", icon: "auto_fix_high" },
-        { name: "Excel → Jira", icon: "table_view" },
-        { name: "Voice Notes", icon: "keyboard_voice" },
-        { name: "Live Meeting", icon: "groups" },
-        { name: "General Chat", icon: "forum" },
+        { name: "Rephrase", icon: "auto_fix_high" },
+        { name: "Jira", icon: "table_view" },
+        { name: "Notes", icon: "keyboard_voice" },
+        { name: "Live", icon: "groups" },
+        { name: "Chat", icon: "forum" },
+        { name: "Code", icon: "code" },
         { name: "Folder", icon: "folder_open" }
     ]
     // On the General Chat tab the chat takes the full height and System Output is hidden.
-    readonly property bool chatFocus: window.tools[window.tool].name === "General Chat"
+    readonly property bool chatFocus: window.tools[window.tool].name === "Chat"
+        || window.tools[window.tool].name === "Code"
     // True from "Ask" until the first streamed words arrive (then the answer itself shows progress).
     readonly property bool chatWaiting: backend.chatBusy
         && (chatModel.count === 0 || chatModel.get(chatModel.count - 1).role !== "assistant")
@@ -1072,6 +1074,11 @@ ApplicationWindow {
                                     }
                                 }
                             }
+                        }
+
+                        // Code chat (separate from General Chat)
+                        CodeChatCard {
+                            chat: codeChat
                         }
 
                         // Data folder
