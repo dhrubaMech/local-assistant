@@ -52,9 +52,9 @@ class _VisibleText:
         return new_text
 
 
-def chats_dir() -> Path:
+def chats_dir(folder: str = "chats") -> Path:
     """Folder where every conversation is saved as <id>.json (reusable and human readable)."""
-    return Path(os.getenv("DATA_DIR", "./data")).resolve() / "chats"
+    return Path(os.getenv("DATA_DIR", "./data")).resolve() / folder
 
 
 def _new_chat_id() -> str:
@@ -75,8 +75,11 @@ class LocalChatSession:
     `transcript` is the complete conversation that gets saved and can be reopened later.
     """
 
+    CHAT_FOLDER = "chats"
+    TASK = "chat"
+
     def __init__(self, system_prompt: str = DEFAULT_SYSTEM_PROMPT) -> None:
-        self.client = LocalLLMClient(task="chat")
+        self.client = LocalLLMClient(task=self.TASK)
         self.system_prompt = system_prompt
         self.messages: List[Dict[str, str]] = [
             {"role": "system", "content": self.system_prompt}
@@ -106,7 +109,7 @@ class LocalChatSession:
         if not self.transcript:
             return None
         try:
-            folder = chats_dir()
+            folder = chats_dir(self.CHAT_FOLDER)
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"{_safe_chat_id(self.chat_id)}.json"
             data = {
@@ -128,7 +131,7 @@ class LocalChatSession:
 
     def load(self, chat_id: str) -> None:
         """Reopen a saved chat: the model remembers it (recent turns) and you can keep talking."""
-        path = chats_dir() / f"{_safe_chat_id(chat_id)}.json"
+        path = chats_dir(self.CHAT_FOLDER) / f"{_safe_chat_id(chat_id)}.json"
         data = json.loads(path.read_text(encoding="utf-8"))
         transcript = [
             m for m in data.get("messages", [])
@@ -142,10 +145,10 @@ class LocalChatSession:
             recent = recent[1:]
         self.messages = [{"role": "system", "content": self.system_prompt}] + recent
 
-    @staticmethod
-    def list_chats(limit: int = 60) -> List[Dict[str, Any]]:
+    @classmethod
+    def list_chats(cls, limit: int = 60) -> List[Dict[str, Any]]:
         """Saved chats, newest first: [{id, title, updated, model, count}]."""
-        folder = chats_dir()
+        folder = chats_dir(cls.CHAT_FOLDER)
         if not folder.exists():
             return []
         found: List[Dict[str, Any]] = []
@@ -166,9 +169,12 @@ class LocalChatSession:
         found.sort(key=lambda c: c["updated"], reverse=True)
         return found[:limit]
 
-    @staticmethod
-    def delete_chat(chat_id: str) -> None:
-        (chats_dir() / f"{_safe_chat_id(chat_id)}.json").unlink(missing_ok=True)
+    @classmethod
+    def delete_chat(cls, chat_id: str) -> None:
+        (chats_dir(cls.CHAT_FOLDER) / f"{_safe_chat_id(chat_id)}.json").unlink(missing_ok=True)
+
+    def _num_ctx(self) -> int:
+        return self.client.num_ctx
 
     def ask(
         self,
@@ -202,7 +208,7 @@ class LocalChatSession:
             "think": self.client.think,
             "options": {
                 "temperature": 0.4,
-                "num_ctx": self.client.num_ctx,
+                "num_ctx": self._num_ctx(),
                 **self.client._device_options(),
             },
         }
