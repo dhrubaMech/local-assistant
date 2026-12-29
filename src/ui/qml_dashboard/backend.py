@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QFileDialog
 
 from src.core.llm_client import LocalLLMClient, ov_models
 from src.ui.qml_dashboard.accelerators import AcceleratorMonitor
-from src.ui.qml_dashboard.code_chat import CodeChatBackend
+from src.ui.qml_dashboard.code_chat_backend import CodeChatBackend
 from src.workflows.excel_to_jira import process_sheet
 from src.workflows.rephraser import TONE_PROMPTS
 from src.ui.qml_dashboard.rephrase import rephrase_text
