@@ -2,6 +2,7 @@
 
 Discussion only: the model gets no file access here. Attached files are sent as text, like General Chat.
 """
+import os
 import time
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
 
 from src.workflows.code_chat import CodeChatSession
+from src.workflows.code_tools import apply_proposal, undo
 
 _MAX_CONTEXT_CHARS = 12000  # same cap as General Chat
 
@@ -32,8 +34,20 @@ class CodeChatBackend(QObject):
         self._streaming = False
         self._folder = None  # project folder the model may read (read-only), set by pickFolder
         self._stop = False
+        self._pending: list = []  # edit proposals from the last answer, waiting for Approve / Reject
+        self._undo: list = []  # applied changes, newest last
+        self._auto_accept = False
+        self._status = ""  # what the model is doing right now, e.g. "Reading src/app.py…"
 
     chatBusy = Property(bool, lambda self: self._busy, notify=chatChanged)
+    canUndo = Property(bool, lambda self: bool(self._undo), notify=chatChanged)
+    statusText = Property(str, lambda self: self._status, notify=chatChanged)
+    autoAccept = Property(bool, lambda self: self._auto_accept, notify=chatChanged)
+    pendingChanges = Property(
+        "QVariantList",
+        lambda self: [{"id": p.id, "path": p.rel, "kind": p.kind, "diff": p.diff} for p in self._pending],
+        notify=chatChanged,
+    )
     folderName = Property(str, lambda self: self._folder.name if self._folder else "", notify=chatChanged)
     folderPath = Property(str, lambda self: str(self._folder) if self._folder else "", notify=chatChanged)
     chatId = Property(str, lambda self: self._id, notify=chatChanged)
@@ -77,12 +91,66 @@ class CodeChatBackend(QObject):
         path = QFileDialog.getExistingDirectory(None, "Pick the project folder the model may read (read-only)")
         if path:
             self._folder = Path(path)
+            self._pending = []  # proposals were made against the old folder
+            session = self._get_session()
+            session.project = path
+            session.save()  # remembers the folder for this chat (no-op until the chat has an answer)
             self.chatChanged.emit()
             self._host._log(f"[Code] Project folder: {path} (read-only).", "dim")
 
     @Slot()
+    def toggleAutoAccept(self) -> None:
+        self._auto_accept = not self._auto_accept
+        self.chatChanged.emit()
+        state = "ON (inside project folder only)" if self._auto_accept else "OFF"
+        self._host._log(f"[Code] Auto-accept {state}.", "dim")
+
+    @Slot()
     def stop(self) -> None:
         self._stop = True  # takes effect before the next model step
+
+    def _backup_dir(self) -> Path:
+        return Path(os.getenv("DATA_DIR", "./data")).resolve() / "code_backups"
+
+    @Slot(int)
+    def approve(self, pid: int) -> None:
+        proposal = next((p for p in self._pending if p.id == pid), None)
+        if proposal is None or self._folder is None:
+            return
+        try:
+            record = apply_proposal(self._folder, proposal, self._backup_dir())
+        except Exception as exc:
+            self._host._log(f"[Code] Not applied: {exc}", "err")
+            return
+        self._pending.remove(proposal)
+        self._undo.append(record)
+        self._host._log(f"[Code] Applied change to {proposal.rel}. Undo is available.", "ok")
+        self.chatChanged.emit()
+
+    @Slot(int)
+    def reject(self, pid: int) -> None:
+        rejected = [p for p in self._pending if p.id == pid]
+        self._pending = [p for p in self._pending if p.id != pid]
+        for p in rejected:  # keep the suggestion in the chat so it can be copied by hand
+            self.chatMessage.emit(
+                f"Rejected {p.kind}: {p.rel}", "assistant",
+                f"Rejected {p.kind} for `{p.rel}`. Copy it manually if you still want it:\n\n```diff\n{p.diff}```",
+            )
+        self.chatChanged.emit()
+
+    @Slot()
+    def undoLast(self) -> None:
+        if not self._undo:
+            return
+        record = self._undo.pop()
+        try:
+            undo(record)
+        except Exception as exc:
+            self._undo.append(record)
+            self._host._log(f"[Code] Undo failed: {exc}", "err")
+            return
+        self._host._log(f"[Code] Undone: {record['path'].name}.", "ok")
+        self.chatChanged.emit()
 
     @Slot()
     def refreshHistory(self) -> None:
@@ -98,6 +166,8 @@ class CodeChatBackend(QObject):
             return
         session = self._get_session()
         session.reset()
+        session.project = str(self._folder) if self._folder else ""
+        self._pending = []
         self._set_context("", "")
         self._id = session.chat_id
         self.chatChanged.emit()
@@ -116,6 +186,9 @@ class CodeChatBackend(QObject):
             return
         self._set_context("", "")
         self._id = session.chat_id
+        # Restore the project folder this chat worked in; a folder that no longer exists is dropped.
+        self._folder = Path(session.project) if session.project and Path(session.project).is_dir() else None
+        self._pending = []
         self.chatCleared.emit()
         for entry in session.transcript:
             if entry.get("role") == "user":
@@ -154,6 +227,7 @@ class CodeChatBackend(QObject):
 
         def work() -> None:
             role = "assistant"
+            proposals: list = []
             pending: list = []
             last_flush = [0.0]
 
@@ -176,8 +250,11 @@ class CodeChatBackend(QObject):
                 session = self._get_session()
                 started = time.perf_counter()
                 if folder is not None:
-                    answer = session.ask_with_tools(q, folder, lambda: self._stop, context_text=context_text,
-                                                    context_name=context_name)
+                    answer = session.ask_with_tools(
+                        q, folder, lambda: self._stop, context_text=context_text, context_name=context_name,
+                        progress=lambda text: host._post(lambda t=text: self._set_status(t)),
+                    )
+                    proposals = list(session.proposals)
                     host._log("[Code] Answered with project tools.", "ok")
                 else:
                     answer = session.ask(q, context_text=context_text, context_name=context_name, on_token=on_token)
@@ -188,7 +265,7 @@ class CodeChatBackend(QObject):
                 answer, role = f"Error: {exc}", "error"
                 host._log(f"[Code] {exc}", "err")
             label = self._label()
-            host._post(lambda: self._on_reply(label, role, answer))
+            host._post(lambda: self._on_reply(label, role, answer, proposals))
 
         host._spawn(work)
 
@@ -199,11 +276,30 @@ class CodeChatBackend(QObject):
         else:
             self.chatAppend.emit(text)
 
-    def _on_reply(self, sender: str, role: str, answer: str) -> None:
+    def _set_status(self, text: str) -> None:
+        self._status = text
+        self.chatChanged.emit()
+
+    def _on_reply(self, sender: str, role: str, answer: str, proposals: list) -> None:
+        self._status = ""
         if self._streaming and role == "assistant":
             self.chatReplaceLast.emit(answer)
         else:
             self.chatMessage.emit(sender, role, answer)
+        remaining = []
+        if self._auto_accept and self._folder is not None and proposals:
+            for p in proposals:
+                try:
+                    # apply_proposal enforces resolve_inside(): paths outside the project folder or secrets are refused.
+                    record = apply_proposal(self._folder, p, self._backup_dir())
+                    self._undo.append(record)
+                    self._host._log(f"[Code] Auto-applied change to {p.rel}. Undo is available.", "ok")
+                except Exception as exc:
+                    self._host._log(f"[Code] Needs approval ({p.rel}): {exc}", "warn")
+                    remaining.append(p)
+        else:
+            remaining = proposals
+        self._pending = remaining  # only unapplied proposals from the last answer stay open
         self._streaming = False
         self._busy = False
         self._id = self._session.chat_id if self._session else ""

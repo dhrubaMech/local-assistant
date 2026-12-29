@@ -87,6 +87,7 @@ class LocalChatSession:
         self.transcript: List[Dict[str, str]] = []
         self.chat_id = _new_chat_id()
         self.created = datetime.now().isoformat(timespec="seconds")
+        self.project = ""  # project folder the chat worked in (Code Chat only), restored when reopened
 
     def reset(self) -> None:
         """Start a brand-new chat with no context. The previous chat stays saved on disk."""
@@ -118,6 +119,7 @@ class LocalChatSession:
                 "title": self.title,
                 "model": self.client.model,
                 "created": self.created,
+                "project": self.project,
                 "updated": datetime.now().isoformat(timespec="seconds"),
                 "messages": self.transcript,
             }
@@ -139,6 +141,7 @@ class LocalChatSession:
         ]
         self.chat_id = _safe_chat_id(str(data.get("id") or chat_id))
         self.created = str(data.get("created") or datetime.now().isoformat(timespec="seconds"))
+        self.project = str(data.get("project") or "")
         self.transcript = transcript
         recent = [{"role": m["role"], "content": m["content"]} for m in transcript[-12:]]
         if recent and recent[0]["role"] == "assistant":

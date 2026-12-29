@@ -8,7 +8,16 @@ ColumnLayout {
     required property var chat   // the codeChat backend (CodeChatBackend)
     readonly property bool waiting: chat.chatBusy
         && (codeModel.count === 0 || codeModel.get(codeModel.count - 1).role !== "assistant")
+    property int elapsedSecs: 0
     spacing: Theme.s(10)
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: card.chat.chatBusy
+        onRunningChanged: if (running) card.elapsedSecs = 0
+        onTriggered: card.elapsedSecs += 1
+    }
 
     function send() {
         if (codeField.text.trim() === "" || chat.chatBusy)
@@ -18,6 +27,27 @@ ColumnLayout {
     }
 
     ListModel { id: codeModel }
+
+    function inlineCode(text) {
+        var s = String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        return s.replace(/`([^`\n]+)`/g,
+            '<span style="font-family:Consolas; background-color:rgba(128,128,128,0.22);">&nbsp;$1&nbsp;</span>')
+            .replace(/\n/g, "<br>")
+    }
+
+    // Each answer is split into text and code blocks; code blocks get their own copy button.
+    function segments(text) {
+        var out = [], re = /```([\w+-]*)\n?([\s\S]*?)```/g, last = 0, m
+        while ((m = re.exec(text)) !== null) {
+            if (m.index > last)
+                out.push({ code: false, lang: "", text: text.slice(last, m.index) })
+            out.push({ code: true, lang: m[1] || "text", text: m[2].replace(/\n$/, "") })
+            last = re.lastIndex
+        }
+        if (last < text.length)
+            out.push({ code: false, lang: "", text: text.slice(last) })
+        return out
+    }
 
     Connections {
         target: card.chat
@@ -72,6 +102,12 @@ ColumnLayout {
                 onClicked: card.chat.pickFolder()
             }
             Item { Layout.fillWidth: true }
+            CheckOption {
+                text: "Auto"
+                checked: card.chat.autoAccept
+                tint: Theme.success
+                onClicked: card.chat.toggleAutoAccept()
+            }
             IconButton {
                 visible: card.chat.chatContext !== ""
                 implicitWidth: Theme.s(26)
@@ -125,6 +161,14 @@ ColumnLayout {
             onAccepted: card.send()
         }
         GlassButton {
+            visible: card.chat.canUndo
+            implicitHeight: Theme.s(40)
+            icon: "undo"
+            text: "Undo"
+            tip: "Undo the last applied change"
+            onClicked: card.chat.undoLast()
+        }
+        GlassButton {
             visible: card.chat.chatBusy
             implicitHeight: Theme.s(40)
             icon: "stop"
@@ -140,6 +184,78 @@ ColumnLayout {
             text: card.chat.chatBusy ? "Thinking…" : "Ask"
             enabled: !card.chat.chatBusy
             onClicked: card.send()
+        }
+    }
+
+    // Edit proposals from the last answer: nothing is written until Approve.
+    ScrollView {
+        id: changesScroll
+        Layout.fillWidth: true
+        Layout.preferredHeight: Math.min(changesCol.implicitHeight, Theme.s(220))
+        visible: card.chat.pendingChanges.length > 0
+        clip: true
+        contentWidth: availableWidth
+        ColumnLayout {
+            id: changesCol
+            width: changesScroll.availableWidth
+            spacing: Theme.s(8)
+            Repeater {
+                model: card.chat.pendingChanges
+                delegate: Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: changeBox.implicitHeight + Theme.s(16)
+                    radius: Theme.s(10)
+                    color: Theme.row
+                    border.width: 1
+                    border.color: Theme.panelLine
+                    ColumnLayout {
+                        id: changeBox
+                        anchors.fill: parent
+                        anchors.margins: Theme.s(8)
+                        spacing: Theme.s(6)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.s(6)
+                            Text {
+                                Layout.fillWidth: true
+                                text: (modelData.kind === "create" ? "New file: " : "Edit: ") + modelData.path
+                                color: Theme.ink
+                                font.pixelSize: Theme.s(12)
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideMiddle
+                            }
+                            GlassButton {
+                                implicitHeight: Theme.s(28)
+                                text: "Approve"
+                                icon: "check"
+                                filled: true
+                                tint: Theme.success
+                                fontSize: 12
+                                iconSize: 14
+                                onClicked: card.chat.approve(modelData.id)
+                            }
+                            GlassButton {
+                                implicitHeight: Theme.s(28)
+                                text: "Reject"
+                                icon: "close"
+                                fontSize: 12
+                                iconSize: 14
+                                onClicked: card.chat.reject(modelData.id)
+                            }
+                        }
+                        TextEdit {
+                            Layout.fillWidth: true
+                            text: modelData.diff
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: TextEdit.NoWrap
+                            font.family: "Consolas"
+                            font.pixelSize: Theme.s(12)
+                            color: Theme.ink2
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -161,42 +277,106 @@ ColumnLayout {
             model: codeModel
             ScrollBar.vertical: GlassScrollBar {}
             delegate: Item {
+                id: msg
+                readonly property string role: model.role
+                readonly property string sender: model.sender
+                readonly property string body: model.body
                 width: ListView.view.width - Theme.s(12)
-                height: bubble.implicitHeight
+                height: msgCol.implicitHeight
                 Column {
-                    id: bubble
-                    width: parent.width - Theme.s(30)
-                    spacing: Theme.s(3)
-                    Text {
-                        text: model.sender
-                        color: model.role === "user" ? Theme.accent
-                            : model.role === "error" ? Theme.danger : Theme.success
-                        font.pixelSize: Theme.s(12)
-                        font.weight: Font.Bold
-                    }
-                    TextEdit {
+                    id: msgCol
+                    width: parent.width
+                    spacing: Theme.s(4)
+                    RowLayout {
                         width: parent.width
-                        text: model.body
-                        readOnly: true
-                        selectByMouse: true
-                        wrapMode: TextEdit.Wrap
-                        color: model.role === "error" ? Theme.danger : Theme.ink
-                        selectionColor: Theme.alpha(Theme.accent, 0.35)
-                        selectedTextColor: Theme.ink
-                        font.family: "Consolas"
-                        font.pixelSize: Theme.s(13)
+                        Text {
+                            Layout.fillWidth: true
+                            text: msg.sender
+                            color: msg.role === "user" ? Theme.accent
+                                : msg.role === "error" ? Theme.danger : Theme.success
+                            font.pixelSize: Theme.s(12)
+                            font.weight: Font.Bold
+                        }
+                        IconButton {
+                            visible: msg.role === "assistant"
+                            implicitWidth: Theme.s(26)
+                            implicitHeight: Theme.s(26)
+                            icon: "content_copy"
+                            size: 14
+                            tip: "Copy the whole answer"
+                            onClicked: backend.copyText(msg.body)
+                        }
                     }
-                }
-                IconButton {
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    visible: model.role === "assistant"
-                    implicitWidth: Theme.s(26)
-                    implicitHeight: Theme.s(26)
-                    icon: "content_copy"
-                    size: 14
-                    tip: "Copy the whole answer"
-                    onClicked: backend.copyText(model.body)
+                    Repeater {
+                        model: msg.role === "assistant"
+                            ? card.segments(msg.body)
+                            : [{ code: false, lang: "", text: msg.body }]
+                        delegate: Item {
+                            id: seg
+                            width: msgCol.width
+                            visible: modelData.code || modelData.text.trim() !== ""
+                            height: visible ? (modelData.code ? codeBox.height : answerText.implicitHeight) : 0
+                            Rectangle {
+                                id: codeBox
+                                visible: modelData.code
+                                width: parent.width
+                                height: codeCol.implicitHeight + Theme.s(12)
+                                radius: Theme.s(8)
+                                color: Theme.row
+                                border.width: 1
+                                border.color: Theme.panelLine
+                                ColumnLayout {
+                                    id: codeCol
+                                    anchors.fill: parent
+                                    anchors.margins: Theme.s(6)
+                                    spacing: Theme.s(4)
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: modelData.lang
+                                            color: Theme.ink3
+                                            font.pixelSize: Theme.s(11)
+                                        }
+                                        IconButton {
+                                            implicitWidth: Theme.s(24)
+                                            implicitHeight: Theme.s(24)
+                                            icon: "content_copy"
+                                            size: 14
+                                            tip: "Copy code"
+                                            onClicked: backend.copyText(modelData.text)
+                                        }
+                                    }
+                                    TextEdit {
+                                        Layout.fillWidth: true
+                                        text: modelData.text
+                                        readOnly: true
+                                        selectByMouse: true
+                                        wrapMode: TextEdit.Wrap
+                                        color: Theme.ink
+                                        selectionColor: Theme.alpha(Theme.accent, 0.35)
+                                        selectedTextColor: Theme.ink
+                                        font.family: "Consolas"
+                                        font.pixelSize: Theme.s(13)
+                                    }
+                                }
+                            }
+                            TextEdit {
+                                id: answerText
+                                visible: !modelData.code
+                                width: parent.width
+                                textFormat: TextEdit.RichText
+                                text: card.inlineCode(modelData.text.trim())
+                                readOnly: true
+                                selectByMouse: true
+                                wrapMode: TextEdit.Wrap
+                                color: msg.role === "error" ? Theme.danger : Theme.ink
+                                selectionColor: Theme.alpha(Theme.accent, 0.35)
+                                selectedTextColor: Theme.ink
+                                font.pixelSize: Theme.s(13)
+                            }
+                        }
+                    }
                 }
             }
             footer: Item {
@@ -205,7 +385,8 @@ ColumnLayout {
                 Text {
                     visible: card.waiting
                     anchors.bottom: parent.bottom
-                    text: "Assistant is thinking…"
+                    text: (card.chat.statusText !== "" ? card.chat.statusText : "Assistant is thinking…")
+                        + "  (" + card.elapsedSecs + "s)"
                     color: Theme.ink3
                     font.pixelSize: Theme.s(12)
                     font.italic: true
