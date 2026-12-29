@@ -678,21 +678,20 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 spacing: Theme.s(12)
 
-                GridLayout {
+                RowLayout {
                     id: tabs
                     Layout.fillWidth: true
-                    columns: 3
-                    rowSpacing: Theme.s(8)
-                    columnSpacing: Theme.s(8)
+                    spacing: Theme.s(8)
                     Repeater {
                         model: window.tools
                         GlassButton {
                             readonly property bool current: window.tool === index
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 1
+                            Layout.fillWidth: current
+                            Layout.preferredWidth: current ? -1 : Theme.s(44)
                             implicitHeight: Theme.s(40)
                             icon: modelData.icon
-                            text: modelData.name
+                            text: current ? modelData.name : ""
+                            tip: current ? "" : modelData.name
                             fontSize: 14
                             filled: current
                             tint: Theme.violet
