@@ -53,38 +53,47 @@ ColumnLayout {
             anchors.leftMargin: Theme.s(12)
             anchors.rightMargin: Theme.s(6)
             spacing: Theme.s(6)
-            Icon {
-                name: "attach_file"
-                size: 16
-                color: card.chat.chatContext !== "" ? Theme.success : Theme.ink4
+            
+            GlassButton {
+                Layout.preferredWidth: Theme.s(132)
+                Layout.maximumWidth: Theme.s(132)
+                implicitHeight: Theme.s(30)
+                text: {
+                    var n = card.chat.folderName
+                    return n === "" ? "Project" : (n.length > 12 ? n.slice(0, 11) + "…" : n)
+                }
+                icon: "folder_open"
+                tip: card.chat.folderPath !== ""
+                    ? ("Project (read-only): " + card.chat.folderPath)
+                    : "Pick the project folder the model may read (read-only)"
+                fontSize: 12
+                iconSize: 15
+                enabled: !card.chat.chatBusy
+                onClicked: card.chat.pickFolder()
             }
-            Text {
-                Layout.fillWidth: true
-                text: "Context: " + (card.chat.chatContext !== "" ? card.chat.chatContext : "None")
-                color: card.chat.chatContext !== "" ? Theme.success : Theme.ink3
-                font.pixelSize: Theme.s(12)
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-            }
+            Item { Layout.fillWidth: true }
             IconButton {
                 visible: card.chat.chatContext !== ""
                 implicitWidth: Theme.s(26)
                 implicitHeight: Theme.s(26)
                 icon: "close"
                 size: 15
-                tip: "Remove context"
+                tip: "Remove context: " + card.chat.chatContext
                 onClicked: card.chat.clearContext()
             }
             GlassButton {
                 implicitHeight: Theme.s(30)
                 icon: "attach_file"
-                tip: "Attach a code or text file"
+                textColor: card.chat.chatContext !== "" ? Theme.success : Theme.ink2
+                tip: card.chat.chatContext !== ""
+                    ? ("Context: " + card.chat.chatContext + " (click to replace)")
+                    : "Context: None (click to attach file)"
                 iconSize: 16
                 onClicked: card.chat.attachFile()
             }
             GlassButton {
                 implicitHeight: Theme.s(30)
-                text: "New Chat"
+                text: ""
                 icon: "add_comment"
                 tip: "Start a new code chat"
                 fontSize: 12
@@ -94,7 +103,7 @@ ColumnLayout {
             }
             GlassButton {
                 implicitHeight: Theme.s(30)
-                text: "History"
+                text: ""
                 icon: "history"
                 tip: "Open a saved code chat"
                 fontSize: 12
@@ -114,6 +123,14 @@ ColumnLayout {
             enabled: !card.chat.chatBusy
             placeholderText: "Describe the code, paste an error, or ask how something works..."
             onAccepted: card.send()
+        }
+        GlassButton {
+            visible: card.chat.chatBusy
+            implicitHeight: Theme.s(40)
+            icon: "stop"
+            text: "Stop"
+            tip: "Stop after the current step"
+            onClicked: card.chat.stop()
         }
         GlassButton {
             implicitHeight: Theme.s(40)

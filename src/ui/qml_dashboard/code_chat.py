@@ -30,8 +30,12 @@ class CodeChatBackend(QObject):
         self._context_text = ""
         self._history: list = []
         self._streaming = False
+        self._folder = None  # project folder the model may read (read-only), set by pickFolder
+        self._stop = False
 
     chatBusy = Property(bool, lambda self: self._busy, notify=chatChanged)
+    folderName = Property(str, lambda self: self._folder.name if self._folder else "", notify=chatChanged)
+    folderPath = Property(str, lambda self: str(self._folder) if self._folder else "", notify=chatChanged)
     chatId = Property(str, lambda self: self._id, notify=chatChanged)
     chatContext = Property(str, lambda self: self._context_name, notify=chatChanged)
     chatHistory = Property("QVariantList", lambda self: self._history, notify=chatChanged)
@@ -67,6 +71,18 @@ class CodeChatBackend(QObject):
     @Slot()
     def clearContext(self) -> None:
         self._set_context("", "")
+
+    @Slot()
+    def pickFolder(self) -> None:
+        path = QFileDialog.getExistingDirectory(None, "Pick the project folder the model may read (read-only)")
+        if path:
+            self._folder = Path(path)
+            self.chatChanged.emit()
+            self._host._log(f"[Code] Project folder: {path} (read-only).", "dim")
+
+    @Slot()
+    def stop(self) -> None:
+        self._stop = True  # takes effect before the next model step
 
     @Slot()
     def refreshHistory(self) -> None:
@@ -130,9 +146,11 @@ class CodeChatBackend(QObject):
         self.chatMessage.emit(f"You [with {context_name}]" if context_text else "You", "user", q)
         self._set_context("", "")
         self._streaming = False
+        self._stop = False
         self._busy = True
         self.chatChanged.emit()
         host = self._host
+        folder = self._folder
 
         def work() -> None:
             role = "assistant"
@@ -157,9 +175,14 @@ class CodeChatBackend(QObject):
             try:
                 session = self._get_session()
                 started = time.perf_counter()
-                answer = session.ask(q, context_text=context_text, context_name=context_name, on_token=on_token)
-                flush()
-                host._log("[Code] Answered.", "ok")
+                if folder is not None:
+                    answer = session.ask_with_tools(q, folder, lambda: self._stop, context_text=context_text,
+                                                    context_name=context_name)
+                    host._log("[Code] Answered with project tools.", "ok")
+                else:
+                    answer = session.ask(q, context_text=context_text, context_name=context_name, on_token=on_token)
+                    flush()
+                    host._log("[Code] Answered.", "ok")
                 host._report_llm("Code", started, "Answered", task="code")
             except Exception as exc:
                 answer, role = f"Error: {exc}", "error"
