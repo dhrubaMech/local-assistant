@@ -68,7 +68,7 @@ def _safe_filename(name: str) -> str:
 
 MEETING_EXIT_WAIT_S = 90  # how long closing the dashboard waits for a running meeting to save its minutes
 
-LLM_MODELS = ["qwen2.5:3b", "qwen3:4b", "qwen3:8b", "qwen3.5:9b"]
+LLM_MODELS = ["qwen2.5:3b", "qwen3:4b", "qwen3:8b", "qwen3.5:9b", "ornith-1.5:9b", "ifm/k2-horizon:7b"]
 LLM_DEVICES = ["CPU", "GPU"]
 WHISPER_MODELS = ["small", "medium", "large-v3-turbo"]
 WHISPER_DEVICES = ["CPU", "NPU", "GPU"]

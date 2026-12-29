@@ -26,7 +26,7 @@ else
     SYS_PYTHON := python3
 endif
 
-.PHONY: help setup setup-llamacpp download download-llm download-llm-ov download-whisper download-whisper-ov download-all serve serve-gpu serve-cpu ps stop check dashboard dashboard-debug dashboard-new dashboard-new-debug stop-dashboard widget todo todos rephrase jira voice-note voice-todo devices meeting mom-from ask chat bench-llm bench-spec bench-ov clean
+.PHONY: help setup setup-llamacpp download download-llm download-llm-ov download-whisper download-whisper-ov download-all serve serve-gpu serve-cpu ps stop check dashboard dashboard-debug stop-dashboard widget todo todos rephrase jira voice-note voice-todo devices meeting mom-from ask chat bench-llm bench-spec bench-ov clean
 
 
 help:
@@ -43,8 +43,7 @@ help:
 	@echo   make check            - Verify venv, dependencies, cached weights, and LLM connection
 	@echo   .
 	@echo   --- UI and Workflows ---
-	@echo   make dashboard        - Launch the unified Command Center Dashboard
-	@echo   make dashboard-new    - Launch the glass Command Center Dashboard (PySide6, DASHBOARD_GLASS=blur/acrylic/clear/off)
+	@echo   make dashboard        - Launch the unified Command Center Dashboard (PySide6, DASHBOARD_GLASS=blur/acrylic/clear/off)
 	@echo   make widget           - Launch the floating To-Do Desktop Widget
 	@echo   make todo TEXT="..."  - Add tasks from natural language prompt
 	@echo   make todos            - List all current tasks in terminal
@@ -83,6 +82,8 @@ download-llm:
 	ollama pull qwen3:8b
 	ollama pull qwen3.5:9b
 	ollama pull qwen2.5:3b
+	ollama pull ornith-1.5:9b
+	ollama pull ifm/k2-horizon:7b
 	@echo [OK] All LLM models pulled.
 
 # Cache all faster-whisper models supported by the dashboard switcher
@@ -245,18 +246,10 @@ bench-ov: stop
 # --- Unified Command Center Dashboard ---
 
 dashboard: stop-dashboard
-	@echo Launching Local Assistant Dashboard...
-	@cd /d "$(CURDIR)" && start "" "$(CURDIR)\$(VENV_DIR)\Scripts\pythonw.exe" -m src.ui.dashboard > dash_error.log 2>&1
-
-dashboard-debug: stop-dashboard
-	@echo Launching Local Assistant Dashboard (debug)...
-	$(VENV_DIR)\Scripts\python.exe -u -m src.ui.dashboard
-
-dashboard-new: stop-dashboard
 	@echo Launching Local Assistant Dashboard (PySide6)...
 	@cd /d "$(CURDIR)" && start "" "$(CURDIR)\$(VENV_DIR)\Scripts\pythonw.exe" -m src.ui.qml_dashboard.main > dash_error.log 2>&1
 
-dashboard-new-debug: stop-dashboard
+dashboard-debug: stop-dashboard
 	@echo Launching Local Assistant Dashboard (debug)...
 	$(VENV_DIR)\Scripts\python.exe -u -m src.ui.qml_dashboard.main
 
